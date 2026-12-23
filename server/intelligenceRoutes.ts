@@ -1,0 +1,1049 @@
+import { GoogleGenAI } from '@google/genai';
+import express, { type Request, type Response } from 'express';
+import nodemailer from 'nodemailer';
+import { z } from 'zod';
+import { maskEmailAddress, redactPii } from '../src/piiRedactor.ts';
+import {
+  buildFallbackIntelligence,
+  evaluateHardBlockerGate,
+  verifyEvidenceOffset,
+  type DynamicClarificationQuestion,
+  type DynamicRequirement,
+  type ProjectIntelligenceResult,
+} from '../src/projectIntelligence.ts';
+
+export const intelligenceRouter = express.Router();
+
+const DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-helium').trim() || 'gemini-helium';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const MODEL_CANDIDATES = Array.from(new Set([DEFAULT_MODEL, FALLBACK_MODEL]));
+const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
+const modelCooldownUntil = new Map<string, number>();
+
+function hasRealGeminiKey(): boolean {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY' && key.length > 10);
+}
+
+async function runGeminiInteractionWithFailover(params: {
+  system_instruction: string;
+  input: string;
+}): Promise<{ rawOutput: string; modelUsed: string }> {
+  const ai = getAiClient();
+  const now = Date.now();
+  const activeModels = MODEL_CANDIDATES.filter(
+    (model) => (modelCooldownUntil.get(model) ?? 0) <= now
+  );
+  // If every model is in cooldown, still probe the fallback model once so recovery is automatic
+  const queue = activeModels.length > 0 ? activeModels : [FALLBACK_MODEL];
+  let lastError: unknown = new Error('No AI models available');
+
+  for (const model of queue) {
+    try {
+      const interaction = await ai.interactions.create(
+        {
+          model,
+          system_instruction: params.system_instruction,
+          input: params.input,
+          ...(model === 'gemini-3.5-flash-lite'
+            ? {}
+            : { generation_config: { thinking_level: 'low' as const } }),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: GEMINI_RESPONSE_SCHEMA,
+          },
+          store: false,
+        },
+        { maxRetries: 0, timeout: 14000 }
+      );
+      const rawOutput = interaction.output_text?.trim();
+      if (!rawOutput) {
+        throw new Error(`Empty response from ${model}`);
+      }
+      modelCooldownUntil.delete(model);
+      return { rawOutput, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (status === 429 || /rate limit|quota|resource_exhausted/i.test(msg)) {
+        modelCooldownUntil.set(model, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+        console.warn(`[Veronica AI] ${model} rate-limited (429); cooling down and failing over.`);
+      } else {
+        console.warn(`[Veronica AI] ${model} failed (${msg}); trying next model.`);
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+function getEmailProviderConfig() {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const emailFrom = (process.env.EMAIL_FROM || '').trim();
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || '587');
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+
+  if (resendKey && emailFrom) {
+    return {
+      configured: true,
+      name: 'resend' as const,
+      resendKey,
+      emailFrom,
+    };
+  }
+  if (smtpHost && smtpUser && smtpPass && emailFrom) {
+    return {
+      configured: true,
+      name: 'smtp' as const,
+      smtpHost,
+      smtpPort: Number.isFinite(smtpPort) ? smtpPort : 587,
+      smtpUser,
+      smtpPass,
+      emailFrom,
+    };
+  }
+  return {
+    configured: false,
+    name: 'none' as const,
+  };
+}
+
+let cachedAiClient: GoogleGenAI | null = null;
+function getAiClient(): GoogleGenAI {
+  if (!cachedAiClient) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAiClient;
+}
+
+// Strict Zod schemas for request validation and LLM JSON verification
+const AnalyzeRequestSchema = z.object({
+  text: z.string().min(1).max(20000),
+  piiRedactionEnabled: z.boolean().default(true),
+  questionLanguage: z.string().max(64).default('Match Input Language'),
+});
+
+const DynamicRequirementSchema = z.object({
+  id: z.string().min(1).max(120),
+  name: z.string().min(1).max(160),
+  description: z.string().min(1).max(600),
+  priority: z.enum(['foundational', 'flexible', 'optional']),
+  status: z.enum(['confirmed', 'unclear', 'missing']),
+  classification_reason: z.string().min(1).max(400),
+  evidence_quote: z.string().nullable().optional().transform((v) => v ?? null),
+  char_start: z.number().int().nonnegative().nullable().optional().transform((v) => v ?? null),
+  char_end: z.number().int().nonnegative().nullable().optional().transform((v) => v ?? null),
+  origin: z.enum(['explicit', 'inferred', 'suggested', 'user_added']),
+  approval_status: z.enum(['approved', 'pending', 'rejected', 'undecided']),
+  is_domain_relevant: z.boolean(),
+});
+
+const DynamicQuestionSchema = z.object({
+  id: z.string().min(1).max(120),
+  related_requirement_id: z.string().min(1).max(120),
+  question_text: z.string().min(1).max(400),
+  question_language: z.string().min(1).max(80),
+  reason: z.string().min(1).max(320),
+  priority: z.enum(['critical_blocker', 'addon_enhancement', 'optional']),
+  options: z.array(z.string().min(1).max(120)).min(2).max(4),
+  answer_status: z.enum(['pending', 'answered', 'skipped', 'undecided']),
+  user_answer: z.string().nullable().optional().transform((v) => v ?? null),
+});
+
+const ReanalyzeRequestSchema = z.object({
+  redactedText: z.string().min(1).max(20000),
+  questionLanguage: z.string().max(64).default('Match Input Language'),
+  projectType: z.string().max(160),
+  projectDomain: z.string().max(160),
+  requirements: z.array(DynamicRequirementSchema).max(60),
+  questions: z.array(DynamicQuestionSchema).max(60),
+});
+
+const LlmOutputSchema = z.object({
+  detectedLanguage: z.string().min(1).max(80),
+  detectedScript: z.string().min(1).max(80),
+  projectType: z.string().min(1).max(160),
+  projectDomain: z.string().min(1).max(160),
+  isNonSoftwareProject: z.boolean(),
+  englishTranslationSummary: z.string().nullable().optional(),
+  purposeIsClear: z.boolean(),
+  readinessScore: z.number().min(0).max(100),
+  readinessReasoning: z.string().min(1).max(400),
+  contextualCompletenessHints: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        label: z.string().min(1).max(120),
+        adaptedFrom: z.string().min(1).max(80),
+        status: z.enum(['present', 'missing', 'not_applicable']),
+        reason: z.string().min(1).max(240),
+      })
+    )
+    .max(8),
+  requirements: z.array(DynamicRequirementSchema).min(1).max(20),
+  questions: z.array(DynamicQuestionSchema).max(12),
+});
+
+// JSON schema passed to Gemini Interactions API response_format (lowercase JSON Schema types only)
+const GEMINI_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    detectedLanguage: { type: 'string' },
+    detectedScript: { type: 'string' },
+    projectType: { type: 'string' },
+    projectDomain: { type: 'string' },
+    isNonSoftwareProject: { type: 'boolean' },
+    englishTranslationSummary: { type: 'string', nullable: true },
+    purposeIsClear: { type: 'boolean' },
+    readinessScore: { type: 'integer' },
+    readinessReasoning: { type: 'string' },
+    contextualCompletenessHints: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          adaptedFrom: { type: 'string' },
+          status: { type: 'string', enum: ['present', 'missing', 'not_applicable'] },
+          reason: { type: 'string' },
+        },
+        required: ['id', 'label', 'adaptedFrom', 'status', 'reason'],
+      },
+    },
+    requirements: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          priority: { type: 'string', enum: ['foundational', 'flexible', 'optional'] },
+          status: { type: 'string', enum: ['confirmed', 'unclear', 'missing'] },
+          classification_reason: { type: 'string' },
+          evidence_quote: { type: 'string', nullable: true },
+          char_start: { type: 'integer', nullable: true },
+          char_end: { type: 'integer', nullable: true },
+          origin: { type: 'string', enum: ['explicit', 'inferred', 'suggested', 'user_added'] },
+          approval_status: { type: 'string', enum: ['approved', 'pending', 'rejected', 'undecided'] },
+          is_domain_relevant: { type: 'boolean' },
+        },
+        required: [
+          'id',
+          'name',
+          'description',
+          'priority',
+          'status',
+          'classification_reason',
+          'evidence_quote',
+          'origin',
+          'approval_status',
+          'is_domain_relevant',
+        ],
+      },
+    },
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          related_requirement_id: { type: 'string' },
+          question_text: { type: 'string' },
+          question_language: { type: 'string' },
+          reason: { type: 'string' },
+          priority: { type: 'string', enum: ['critical_blocker', 'addon_enhancement', 'optional'] },
+          options: { type: 'array', items: { type: 'string' } },
+          answer_status: { type: 'string', enum: ['pending', 'answered', 'skipped', 'undecided'] },
+          user_answer: { type: 'string', nullable: true },
+        },
+        required: [
+          'id',
+          'related_requirement_id',
+          'question_text',
+          'question_language',
+          'reason',
+          'priority',
+          'options',
+          'answer_status',
+        ],
+      },
+    },
+  },
+  required: [
+    'detectedLanguage',
+    'detectedScript',
+    'projectType',
+    'projectDomain',
+    'isNonSoftwareProject',
+    'purposeIsClear',
+    'readinessScore',
+    'readinessReasoning',
+    'contextualCompletenessHints',
+    'requirements',
+    'questions',
+  ],
+};
+
+function sanitizeRequirementsWithOffsets(
+  redactedText: string,
+  items: z.infer<typeof DynamicRequirementSchema>[]
+): DynamicRequirement[] {
+  return items.map((req) => {
+    const verified = verifyEvidenceOffset(redactedText, req.evidence_quote ?? null);
+    if (verified) {
+      return {
+        ...req,
+        evidence_quote: verified.evidence_quote,
+        char_start: verified.char_start,
+        char_end: verified.char_end,
+      };
+    }
+    // Never allow unverified quotes to keep offsets or fake explicit grounding
+    const downgradedOrigin = req.origin === 'explicit' ? 'inferred' : req.origin;
+    const downgradedStatus =
+      req.origin === 'explicit' && req.status === 'confirmed'
+        ? 'unclear'
+        : req.status;
+    return {
+      ...req,
+      evidence_quote: null,
+      char_start: null,
+      char_end: null,
+      origin: downgradedOrigin,
+      status: downgradedStatus,
+    };
+  });
+}
+
+function buildAnalysisSystemPrompt(questionLanguage: string): string {
+  return [
+    'You are Veronica, an evidence-locked Project Requirements Analyst supporting ANY project domain (software and non-tech/physical/real-world such as construction, renovation, agriculture, catering, clinics, legal, events, e-commerce, portfolios, safety platforms) in ANY world language and script.',
+    'STRICT EVIDENCE RULES:',
+    '1. Only quote exact verbatim substrings from the provided redacted input text in evidence_quote. Preserve the exact original language and script (e.g., Devanagari, Arabic, Spanish, Japanese, Hinglish). Never translate evidence_quote.',
+    '2. If a requirement is NOT verbatim present in the input, set evidence_quote to null and origin to "suggested" or "inferred". Never invent facts, prices, dates, or quotes.',
+    '3. If the input is non-English, provide a concise englishTranslationSummary for builders; otherwise set it to null.',
+    '4. If the input is too vague to identify the project purpose, set purposeIsClear to false and generate 1-3 purpose-discovery clarification questions with priority "critical_blocker".',
+    '5. Dynamically identify Foundational (must-have blockers for that specific domain), Flexible (adaptable/add-on), and Optional requirements. Explain classification_reason concisely.',
+    '6. Adapt contextualCompletenessHints from the 6 baseline checks (Pages/Screens, Budget, Deadline, Content Owner, Target Users, Definition of Done) to match the domain (for physical/non-web work, adapt "Pages/Screens" to "Scope / Deliverables & Dimensions" and mark irrelevant web concepts appropriately).',
+    `7. Write every question_text, reason, and 2-4 clickable options in: ${questionLanguage === 'Match Input Language' ? 'the exact same language and script as the user input' : questionLanguage}. Set question_language accordingly.`,
+    '8. Keep answer_status as "pending" and user_answer as null on newly generated questions.',
+    '9. Never include any competition labels or markdown fences; respond strictly in JSON matching the requested schema.',
+  ].join('\n');
+}
+
+// Health endpoint (booleans + masked default recipient only — zero secrets exposed)
+intelligenceRouter.get('/health', (_req: Request, res: Response) => {
+  const emailCfg = getEmailProviderConfig();
+  const rawDefaultBuilder = (process.env.BUILDER_NOTIFY_EMAIL || '').trim();
+  const defaultBuilderEmailMasked = rawDefaultBuilder.includes('@')
+    ? maskEmailAddress(rawDefaultBuilder)
+    : null;
+
+  res.json({
+    aiConfigured: hasRealGeminiKey(),
+    emailProviderConfigured: emailCfg.configured,
+    emailProviderName: emailCfg.name,
+    defaultBuilderEmailMasked,
+    model: DEFAULT_MODEL,
+  });
+});
+
+// POST /api/analyze-project
+intelligenceRouter.post('/analyze-project', async (req: Request, res: Response) => {
+  const parsed = AnalyzeRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid analysis request payload.' });
+    return;
+  }
+
+  const { text, piiRedactionEnabled, questionLanguage } = parsed.data;
+  const redactedText = piiRedactionEnabled ? redactPii(text).redactedText : text.trim();
+
+  if (!hasRealGeminiKey()) {
+    res.json(
+      buildFallbackIntelligence(
+        redactedText,
+        questionLanguage,
+        'No server GEMINI_API_KEY configured — using local rule-based analysis.'
+      )
+    );
+    return;
+  }
+
+  try {
+    const { rawOutput, modelUsed } = await runGeminiInteractionWithFailover({
+      system_instruction: buildAnalysisSystemPrompt(questionLanguage),
+      input: `Analyze this redacted client project description:\n\n${redactedText}`,
+    });
+
+    const rawJson = JSON.parse(rawOutput);
+    const validated = LlmOutputSchema.safeParse(rawJson);
+    if (!validated.success) {
+      throw new Error('Model response failed strict schema validation');
+    }
+
+    const data = validated.data;
+    const requirements = sanitizeRequirementsWithOffsets(redactedText, data.requirements);
+    const numericScore = Math.max(0, Math.min(100, Math.round(data.readinessScore)));
+    const gate = evaluateHardBlockerGate(requirements, numericScore);
+
+    const questions: DynamicClarificationQuestion[] = data.questions.map((q) => ({
+      ...q,
+      user_answer: q.user_answer ?? null,
+      answer_status: q.answer_status,
+    }));
+
+    const result: ProjectIntelligenceResult = {
+      engineMode: 'ai',
+      engineNotice:
+        modelUsed !== DEFAULT_MODEL
+          ? `Served by backup AI model (${modelUsed}) while primary quota resets.`
+          : null,
+      modelUsed,
+      redactedText,
+      detectedLanguage: data.detectedLanguage,
+      detectedScript: data.detectedScript,
+      questionLanguage:
+        questionLanguage === 'Match Input Language'
+          ? data.detectedLanguage
+          : questionLanguage,
+      projectType: data.projectType,
+      projectDomain: data.projectDomain,
+      isNonSoftwareProject: data.isNonSoftwareProject,
+      englishTranslationSummary: data.englishTranslationSummary ?? null,
+      purposeIsClear: data.purposeIsClear,
+      aiRecommendedStatus: gate.zone,
+      blockingFoundationalIds: gate.blockingFoundationalIds,
+      contextualCompletenessHints: data.contextualCompletenessHints,
+      requirements,
+      questions,
+      readinessScore: numericScore,
+      readinessReasoning: data.readinessReasoning,
+      analyzedAtIso: new Date().toISOString(),
+    };
+
+    res.json(result);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'AI service unavailable';
+    console.warn('[Veronica AI fallback]:', errMsg);
+    res.json(
+      buildFallbackIntelligence(
+        redactedText,
+        questionLanguage,
+        'AI request fell back to rule-based analysis — retry shortly.'
+      )
+    );
+  }
+});
+
+// POST /api/reanalyze-answers
+intelligenceRouter.post('/reanalyze-answers', async (req: Request, res: Response) => {
+  const parsed = ReanalyzeRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid re-analysis request payload.' });
+    return;
+  }
+
+  const { redactedText, questionLanguage, projectType, projectDomain, requirements, questions } =
+    parsed.data;
+
+  const answeredQuestions = questions.filter((q) => q.answer_status === 'answered' && q.user_answer);
+  const skippedOrUndecided = questions.filter(
+    (q) => q.answer_status === 'skipped' || q.answer_status === 'undecided'
+  );
+
+  if (!hasRealGeminiKey()) {
+    const reconciledReqs: DynamicRequirement[] = requirements.map((reqItem) => {
+      const answered = answeredQuestions.find((q) => q.related_requirement_id === reqItem.id);
+      if (answered && answered.user_answer) {
+        return {
+          ...reqItem,
+          status: 'confirmed',
+          approval_status: 'approved',
+          description: reqItem.description.includes(answered.user_answer)
+            ? reqItem.description
+            : `${reqItem.description} (Confirmed: ${answered.user_answer})`.slice(0, 400),
+        };
+      }
+      const undecided = skippedOrUndecided.find(
+        (q) => q.related_requirement_id === reqItem.id && q.answer_status === 'undecided'
+      );
+      if (undecided) {
+        return {
+          ...reqItem,
+          status: reqItem.status === 'confirmed' ? 'unclear' : reqItem.status,
+          approval_status: 'undecided',
+        };
+      }
+      return reqItem;
+    });
+
+    const base = buildFallbackIntelligence(
+      redactedText,
+      questionLanguage,
+      'Re-evaluated using rule-based fallback.'
+    );
+    const boosted = Math.min(98, base.readinessScore + answeredQuestions.length * 9);
+    const gate = evaluateHardBlockerGate(reconciledReqs, boosted);
+
+    res.json({
+      ...base,
+      projectType,
+      projectDomain,
+      requirements: reconciledReqs,
+      questions: questions.filter((q) => q.answer_status !== 'answered'),
+      readinessScore: boosted,
+      aiRecommendedStatus: gate.zone,
+      blockingFoundationalIds: gate.blockingFoundationalIds,
+      readinessReasoning:
+        gate.blockingFoundationalNames.length > 0
+          ? `Blocked from READY by unresolved Foundational item(s): ${gate.blockingFoundationalNames.slice(0, 3).join(', ')}.`
+          : 'All active Foundational requirements confirmed.',
+    });
+    return;
+  }
+
+  try {
+    const promptPayload = JSON.stringify({
+      redactedText,
+      projectType,
+      projectDomain,
+      existingRequirements: requirements,
+      answeredQuestions,
+      skippedOrUndecidedQuestions: skippedOrUndecided,
+    });
+
+    const { rawOutput, modelUsed } = await runGeminiInteractionWithFailover({
+      system_instruction: `${buildAnalysisSystemPrompt(questionLanguage)}
+RE-ANALYSIS RULES:
+- Preserve existing requirement IDs when updating them.
+- Mark requirements answered clearly by answeredQuestions as status "confirmed" and approval_status "approved".
+- NEVER mark skipped or undecided questions as "confirmed" or "approved"; keep them unresolved ("unclear"/"missing" and "undecided" where marked undecided).
+- NEVER re-ask any question already present in answeredQuestions. Remove obsolete questions.
+- Only add a new follow-up question if an answer directly reveals a brand-new critical gap.`,
+      input: `Re-evaluate the project requirements using these user answers:\n\n${promptPayload}`,
+    });
+
+    const validated = LlmOutputSchema.safeParse(JSON.parse(rawOutput));
+    if (!validated.success) throw new Error('Invalid model schema during re-analysis');
+
+    const data = validated.data;
+    const sanitizedReqs = sanitizeRequirementsWithOffsets(redactedText, data.requirements);
+    // Ensure skipped/undecided items stay unconfirmed regardless of model optimism
+    const enforcedReqs = sanitizedReqs.map((r) => {
+      const hasUndecided = skippedOrUndecided.some(
+        (q) => q.related_requirement_id === r.id && q.answer_status === 'undecided'
+      );
+      if (hasUndecided) {
+        return {
+          ...r,
+          status: r.status === 'confirmed' ? ('unclear' as const) : r.status,
+          approval_status: 'undecided' as const,
+        };
+      }
+      return r;
+    });
+
+    const numericScore = Math.max(0, Math.min(100, Math.round(data.readinessScore)));
+    const gate = evaluateHardBlockerGate(enforcedReqs, numericScore);
+
+    // Prevent re-asking already answered questions by comparing normalized text
+    const answeredTexts = new Set(
+      answeredQuestions.map((q) => q.question_text.trim().toLowerCase())
+    );
+    const filteredQuestions = data.questions.filter(
+      (q) => !answeredTexts.has(q.question_text.trim().toLowerCase())
+    );
+
+    res.json({
+      engineMode: 'ai',
+      engineNotice:
+        modelUsed !== DEFAULT_MODEL
+          ? `Served by backup AI model (${modelUsed}) while primary quota resets.`
+          : null,
+      modelUsed,
+      redactedText,
+      detectedLanguage: data.detectedLanguage,
+      detectedScript: data.detectedScript,
+      questionLanguage:
+        questionLanguage === 'Match Input Language'
+          ? data.detectedLanguage
+          : questionLanguage,
+      projectType: data.projectType || projectType,
+      projectDomain: data.projectDomain || projectDomain,
+      isNonSoftwareProject: data.isNonSoftwareProject,
+      englishTranslationSummary: data.englishTranslationSummary ?? null,
+      purposeIsClear: data.purposeIsClear,
+      aiRecommendedStatus: gate.zone,
+      blockingFoundationalIds: gate.blockingFoundationalIds,
+      contextualCompletenessHints: data.contextualCompletenessHints,
+      requirements: enforcedReqs,
+      questions: filteredQuestions,
+      readinessScore: numericScore,
+      readinessReasoning: data.readinessReasoning,
+      analyzedAtIso: new Date().toISOString(),
+    } satisfies ProjectIntelligenceResult);
+  } catch (err) {
+    console.warn('[Veronica AI reanalyze fallback]:', err instanceof Error ? err.message : err);
+    const base = buildFallbackIntelligence(
+      redactedText,
+      questionLanguage,
+      'Re-analysis fell back to local rule-based evaluation.'
+    );
+    const boosted = Math.min(98, base.readinessScore + answeredQuestions.length * 8);
+    const gate = evaluateHardBlockerGate(requirements, boosted);
+    res.json({
+      ...base,
+      projectType,
+      projectDomain,
+      requirements,
+      questions: questions.filter((q) => q.answer_status !== 'answered'),
+      readinessScore: boosted,
+      aiRecommendedStatus: gate.zone,
+      blockingFoundationalIds: gate.blockingFoundationalIds,
+    });
+  }
+});
+
+// Safe HTML escaper for generated email templates
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function stripHeaderBreaks(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+// Per-IP cooldown rate limiter for email delivery
+const rateLimitMap = new Map<string, number[]>();
+const COOLDOWN_MS = 10_000;
+const MAX_PER_MINUTE = 5;
+
+function checkEmailRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const history = (rateLimitMap.get(ip) || []).filter((ts) => now - ts < 60_000);
+  if (history.length >= MAX_PER_MINUTE) {
+    rateLimitMap.set(ip, history);
+    return { allowed: false, retryAfterSec: 30 };
+  }
+  const last = history[history.length - 1];
+  if (last && now - last < COOLDOWN_MS) {
+    rateLimitMap.set(ip, history);
+    return { allowed: false, retryAfterSec: Math.ceil((COOLDOWN_MS - (now - last)) / 1000) };
+  }
+  history.push(now);
+  rateLimitMap.set(ip, history);
+  return { allowed: true };
+}
+
+const SendEmailSchema = z.object({
+  recipientEmail: z.string().max(254).optional(),
+  useServerDefaultRecipient: z.boolean().optional(),
+  clientName: z.string().max(120).optional(),
+  replyToEmail: z.string().email().max(254).optional().or(z.literal('')),
+  subject: z.string().min(1).max(200),
+  projectTitle: z.string().min(1).max(160),
+  projectType: z.string().max(160),
+  projectDomain: z.string().max(160),
+  detectedLanguage: z.string().max(80),
+  readinessScore: z.number().min(0).max(100),
+  aiRecommendedStatus: z.enum(['BLOCKED', 'CAUTION', 'READY']),
+  includePiiRedactedOnly: z.boolean().default(true),
+  includeEnglishTranslation: z.boolean().default(true),
+  englishTranslationSummary: z.string().max(1500).nullable().optional(),
+  briefText: z.string().max(20000),
+  confirmedItems: z.array(
+    z.object({
+      name: z.string().max(200),
+      description: z.string().max(600),
+      evidence: z.string().max(400).nullable().optional(),
+    })
+  ),
+  unclearItems: z.array(z.object({ name: z.string().max(200), description: z.string().max(600) })),
+  missingItems: z.array(z.object({ name: z.string().max(200), description: z.string().max(600) })),
+  blockingItems: z.array(z.string().max(200)),
+  openQuestions: z.array(z.object({ question: z.string().max(400), priority: z.string().max(60) })),
+  answeredClarifications: z.array(
+    z.object({ question: z.string().max(400), answer: z.string().max(500) })
+  ),
+  deliverables: z.array(
+    z.object({
+      earsType: z.string().max(20),
+      statement: z.string().max(500),
+      priority: z.string().max(40),
+      status: z.string().max(30),
+    })
+  ),
+  previewOnly: z.boolean().optional(),
+  approveAndSendConfirmed: z.boolean().optional(),
+});
+
+function buildEmailBodies(data: z.infer<typeof SendEmailSchema>) {
+  const safeBrief = data.includePiiRedactedOnly
+    ? redactPii(data.briefText).redactedText
+    : data.briefText;
+
+  const lines: string[] = [
+    `VERONICA — BUILDER HANDOFF BRIEF`,
+    `Project: ${data.projectTitle}`,
+    `Type / Domain: ${data.projectType} (${data.projectDomain})`,
+    `Detected Language: ${data.detectedLanguage}`,
+    `Readiness Gate: ${data.readinessScore}/100 — ${data.aiRecommendedStatus}`,
+    data.clientName ? `Client: ${data.clientName}` : '',
+    data.replyToEmail ? `Reply-To: ${data.replyToEmail}` : '',
+    `Privacy Mode: ${data.includePiiRedactedOnly ? 'PII-Redacted Copy' : 'Standard Copy'}`,
+    '',
+  ].filter(Boolean);
+
+  if (data.includeEnglishTranslation && data.englishTranslationSummary) {
+    lines.push('ENGLISH SUMMARY FOR BUILDER:');
+    lines.push(data.englishTranslationSummary);
+    lines.push('');
+  }
+
+  if (data.blockingItems.length > 0) {
+    lines.push('OPEN FOUNDATIONAL BLOCKERS:');
+    data.blockingItems.forEach((b) => lines.push(`- ${b}`));
+    lines.push('');
+  }
+
+  lines.push('ORIGINAL BRIEF:');
+  lines.push(safeBrief);
+  lines.push('');
+
+  lines.push(`CONFIRMED ITEMS (${data.confirmedItems.length}):`);
+  if (data.confirmedItems.length === 0) lines.push('- None confirmed yet');
+  data.confirmedItems.forEach((i) =>
+    lines.push(`- ${i.name}: ${i.description}${i.evidence ? ` [Quote: "${i.evidence}"]` : ''}`)
+  );
+  lines.push('');
+
+  lines.push(`UNCLEAR ITEMS (${data.unclearItems.length}):`);
+  if (data.unclearItems.length === 0) lines.push('- None');
+  data.unclearItems.forEach((i) => lines.push(`- ${i.name}: ${i.description}`));
+  lines.push('');
+
+  lines.push(`MISSING ITEMS (${data.missingItems.length}):`);
+  if (data.missingItems.length === 0) lines.push('- None');
+  data.missingItems.forEach((i) => lines.push(`- ${i.name}: ${i.description}`));
+  lines.push('');
+
+  if (data.answeredClarifications.length > 0) {
+    lines.push('CLIENT-ANSWERED CLARIFICATIONS:');
+    data.answeredClarifications.forEach((a) => lines.push(`- Q: ${a.question}\n  A: ${a.answer}`));
+    lines.push('');
+  }
+
+  if (data.openQuestions.length > 0) {
+    lines.push('REMAINING OPEN QUESTIONS:');
+    data.openQuestions.forEach((q) => lines.push(`- [${q.priority}] ${q.question}`));
+    lines.push('');
+  }
+
+  if (data.deliverables.length > 0) {
+    lines.push('EARS DELIVERABLES:');
+    data.deliverables.forEach((d) =>
+      lines.push(`- [${d.earsType} | ${d.priority} | ${d.status}] ${d.statement}`)
+    );
+    lines.push('');
+  }
+
+  lines.push('Generated by Veronica — Evidence-Locked Requirements Verifier | Team Six Spartans');
+  const text = lines.join('\n');
+
+  const statusColor =
+    data.aiRecommendedStatus === 'READY'
+      ? '#10B981'
+      : data.aiRecommendedStatus === 'CAUTION'
+      ? '#F59E0B'
+      : '#F43F5E';
+
+  const listItemsHtml = (
+    items: Array<{ title: string; detail?: string }>
+  ): string =>
+    items.length === 0
+      ? '<li style="color:#94A3B8;font-size:13px;">None</li>'
+      : items
+          .map(
+            (item) =>
+              `<li style="margin:6px 0;color:#E2E8F0;font-size:13px;"><strong>${escapeHtml(
+                item.title
+              )}</strong>${
+                item.detail ? `: <span style="color:#CBD5E1;">${escapeHtml(item.detail)}</span>` : ''
+              }</li>`
+          )
+          .join('');
+
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#060D1F;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#F1F5F9;">
+  <div style="max-width:680px;margin:0 auto;background:#0F1D3D;border:1px solid #1E3A5F;border-radius:12px;overflow:hidden;">
+    <div style="padding:20px 24px;border-bottom:1px solid #1E3A5F;background:#09142B;">
+      <div style="font-size:12px;color:#38BDF8;font-weight:700;letter-spacing:0.06em;">VERONICA · BUILDER HANDOFF</div>
+      <h1 style="margin:6px 0 4px;font-size:20px;color:#F1F5F9;">${escapeHtml(data.projectTitle)}</h1>
+      <div style="font-size:13px;color:#94A3B8;">${escapeHtml(data.projectType)} · ${escapeHtml(data.projectDomain)} · ${escapeHtml(data.detectedLanguage)}</div>
+      <div style="margin-top:12px;display:inline-block;padding:6px 12px;border-radius:8px;border:1px solid ${statusColor};color:${statusColor};font-family:monospace;font-size:13px;font-weight:700;">
+        Readiness ${escapeHtml(String(data.readinessScore))}/100 · ${escapeHtml(data.aiRecommendedStatus)}
+      </div>
+    </div>
+    <div style="padding:20px 24px;">
+      ${
+        data.clientName || data.replyToEmail
+          ? `<p style="margin:0 0 12px;font-size:13px;color:#CBD5E1;"><strong>Client:</strong> ${escapeHtml(
+              data.clientName || 'Not specified'
+            )}${data.replyToEmail ? ` (${escapeHtml(data.replyToEmail)})` : ''}</p>`
+          : ''
+      }
+      ${
+        data.includeEnglishTranslation && data.englishTranslationSummary
+          ? `<div style="margin:0 0 16px;padding:12px;background:#09142B;border-left:3px solid #38BDF8;border-radius:6px;">
+              <div style="font-size:11px;font-weight:700;color:#38BDF8;margin-bottom:4px;">ENGLISH TRANSLATION SUMMARY</div>
+              <div style="font-size:13px;color:#E2E8F0;line-height:1.5;">${escapeHtml(data.englishTranslationSummary)}</div>
+            </div>`
+          : ''
+      }
+      ${
+        data.blockingItems.length > 0
+          ? `<div style="margin:0 0 16px;padding:12px;background:#2A1220;border:1px solid #F43F5E;border-radius:8px;">
+              <div style="font-size:11px;font-weight:700;color:#FDA4AF;margin-bottom:4px;">OPEN FOUNDATIONAL BLOCKERS</div>
+              <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+                data.blockingItems.map((b) => ({ title: b }))
+              )}</ul>
+            </div>`
+          : ''
+      }
+      <h2 style="font-size:14px;color:#7DD3FC;margin:16px 0 6px;">Client Brief (${escapeHtml(
+        data.includePiiRedactedOnly ? 'PII-Redacted' : 'Standard'
+      )})</h2>
+      <div style="padding:12px;background:#09142B;border:1px solid #1E3A5F;border-radius:8px;font-size:13px;line-height:1.5;white-space:pre-wrap;color:#E2E8F0;">${escapeHtml(
+        safeBrief
+      )}</div>
+      <h2 style="font-size:14px;color:#34D399;margin:18px 0 6px;">Confirmed Requirements (${data.confirmedItems.length})</h2>
+      <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+        data.confirmedItems.map((i) => ({ title: i.name, detail: i.description }))
+      )}</ul>
+      <h2 style="font-size:14px;color:#FCD34D;margin:18px 0 6px;">Unclear Items (${data.unclearItems.length})</h2>
+      <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+        data.unclearItems.map((i) => ({ title: i.name, detail: i.description }))
+      )}</ul>
+      <h2 style="font-size:14px;color:#FDA4AF;margin:18px 0 6px;">Missing Items (${data.missingItems.length})</h2>
+      <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+        data.missingItems.map((i) => ({ title: i.name, detail: i.description }))
+      )}</ul>
+      ${
+        data.answeredClarifications.length > 0
+          ? `<h2 style="font-size:14px;color:#34D399;margin:18px 0 6px;">Clarified Answers</h2>
+             <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+               data.answeredClarifications.map((a) => ({ title: a.question, detail: a.answer }))
+             )}</ul>`
+          : ''
+      }
+      ${
+        data.openQuestions.length > 0
+          ? `<h2 style="font-size:14px;color:#FCD34D;margin:18px 0 6px;">Open Questions</h2>
+             <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+               data.openQuestions.map((q) => ({ title: q.priority, detail: q.question }))
+             )}</ul>`
+          : ''
+      }
+      ${
+        data.deliverables.length > 0
+          ? `<h2 style="font-size:14px;color:#7DD3FC;margin:18px 0 6px;">EARS Deliverables (${data.deliverables.length})</h2>
+             <ul style="margin:0;padding-left:18px;">${listItemsHtml(
+               data.deliverables.map((d) => ({
+                 title: `${d.earsType} (${d.priority} · ${d.status})`,
+                 detail: d.statement,
+               }))
+             )}</ul>`
+          : ''
+      }
+    </div>
+    <div style="padding:14px 24px;border-top:1px solid #1E3A5F;background:#09142B;font-size:11px;color:#94A3B8;text-align:center;">
+      Veronica — Evidence-Locked Requirements Verifier | Team Six Spartans | Clarify. Align. Build.
+    </div>
+  </div>
+</body>
+</html>`;
+
+  return { html, text };
+}
+
+// POST /api/send-to-builder
+intelligenceRouter.post('/send-to-builder', async (req: Request, res: Response) => {
+  const parsed = SendEmailSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid email payload. Check recipient email and fields.' });
+    return;
+  }
+
+  const data = parsed.data;
+  const rawDefault = (process.env.BUILDER_NOTIFY_EMAIL || '').trim();
+  const recipient = data.useServerDefaultRecipient && rawDefault
+    ? rawDefault
+    : (data.recipientEmail || '').trim();
+
+  const emailCheck = z.string().email().safeParse(recipient);
+  if (!emailCheck.success && !data.previewOnly) {
+    res.status(400).json({ error: 'Enter a valid builder email address.' });
+    return;
+  }
+
+  const safeSubject = stripHeaderBreaks(data.subject);
+  const safeRecipient = emailCheck.success ? stripHeaderBreaks(recipient) : '';
+  const maskedRecipient = safeRecipient ? maskEmailAddress(safeRecipient) : 'not-set';
+  const { html, text } = buildEmailBodies(data);
+  const mailtoUrl = `mailto:${encodeURIComponent(safeRecipient)}?subject=${encodeURIComponent(
+    safeSubject
+  )}&body=${encodeURIComponent(text.slice(0, 1800))}`;
+  const timestampIso = new Date().toISOString();
+
+  // Preview mode always succeeds without consuming rate limit or dispatching email
+  if (data.previewOnly) {
+    res.json({
+      status: 'preview_only',
+      provider: getEmailProviderConfig().name,
+      maskedRecipient,
+      subject: safeSubject,
+      html,
+      text,
+      mailtoUrl,
+      message: 'Preview generated locally. Review before sending to the builder.',
+      timestampIso,
+    });
+    return;
+  }
+
+  // Enforce explicit user approval for sends
+  if (!data.approveAndSendConfirmed) {
+    res.status(400).json({ error: 'Explicit user confirmation is required before sending.' });
+    return;
+  }
+
+  // Rate limit sends per IP
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rl = checkEmailRateLimit(clientIp);
+  if (!rl.allowed) {
+    res.status(429).json({
+      error: `Please wait ${rl.retryAfterSec ?? 10}s before sending another email.`,
+    });
+    return;
+  }
+
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    res.json({
+      status: 'preview_only',
+      provider: 'none',
+      maskedRecipient,
+      subject: safeSubject,
+      html,
+      text,
+      mailtoUrl,
+      message:
+        'No server email provider (RESEND_API_KEY / SMTP) is configured. Use Preview, Open in Email App, or Copy Email Body.',
+      timestampIso,
+    });
+    return;
+  }
+
+  try {
+    if (emailCfg.name === 'resend') {
+      const resendPayload: Record<string, unknown> = {
+        from: emailCfg.emailFrom,
+        to: [safeRecipient],
+        subject: safeSubject,
+        html,
+        text,
+      };
+      if (data.replyToEmail) {
+        resendPayload.reply_to = stripHeaderBreaks(data.replyToEmail);
+      }
+
+      const apiRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${emailCfg.resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(resendPayload),
+      });
+
+      if (!apiRes.ok) {
+        const bodyText = await apiRes.text().catch(() => '');
+        throw new Error(`Resend HTTP ${apiRes.status}: ${bodyText.slice(0, 120)}`);
+      }
+
+      res.json({
+        status: 'sent',
+        provider: 'resend',
+        maskedRecipient,
+        subject: safeSubject,
+        html,
+        text,
+        mailtoUrl,
+        message: `Delivered via Resend to ${maskedRecipient}.`,
+        timestampIso,
+      });
+      return;
+    }
+
+    // SMTP fallback via Nodemailer
+    const transporter = nodemailer.createTransport({
+      host: emailCfg.smtpHost,
+      port: emailCfg.smtpPort,
+      secure: emailCfg.smtpPort === 465,
+      auth: {
+        user: emailCfg.smtpUser,
+        pass: emailCfg.smtpPass,
+      },
+    });
+
+    await transporter.sendMail({
+      from: emailCfg.emailFrom,
+      to: safeRecipient,
+      replyTo: data.replyToEmail ? stripHeaderBreaks(data.replyToEmail) : undefined,
+      subject: safeSubject,
+      html,
+      text,
+    });
+
+    res.json({
+      status: 'sent',
+      provider: 'smtp',
+      maskedRecipient,
+      subject: safeSubject,
+      html,
+      text,
+      mailtoUrl,
+      message: `Delivered via SMTP to ${maskedRecipient}.`,
+      timestampIso,
+    });
+  } catch (err) {
+    console.warn('[Veronica email error]:', err instanceof Error ? err.message : err);
+    res.json({
+      status: 'failed',
+      provider: emailCfg.name,
+      maskedRecipient,
+      subject: safeSubject,
+      html,
+      text,
+      mailtoUrl,
+      message: 'Email provider dispatch failed. You can still use Open in Email App or Copy Email Body.',
+      timestampIso,
+    });
+  }
+});
