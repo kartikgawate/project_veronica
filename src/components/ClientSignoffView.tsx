@@ -365,7 +365,7 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
                       </p>
                     )}
                     <p className="mt-2 break-all font-mono text-[10px] text-[#34D399]">
-                      SHA-256 Seal: {record.sha256Hash}
+                      Verification Seal: {record.sha256Hash}
                     </p>
                   </div>
                 </div>
@@ -570,11 +570,6 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
                             {q.priority}
                           </span>
                         </div>
-                        {q.whyItMatters && (
-                          <p className="mt-1 text-[11px] text-[#94A3B8]">
-                            {q.whyItMatters}
-                          </p>
-                        )}
                         {isActionable ? (
                           <div className="mt-2.5 space-y-2">
                             {q.options && q.options.length > 0 && (
@@ -632,7 +627,7 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
               >
                 <span className="flex items-center gap-2 text-xs font-semibold text-[#CBD5E1]">
                   <Fingerprint className="h-4 w-4 text-[#38BDF8]" aria-hidden="true" />
-                  SHA-256 Integrity Fingerprint
+                  Verification Seal (Tamper Check)
                 </span>
                 {hashExpanded ? (
                   <ChevronUp className="h-4 w-4 text-[#94A3B8]" aria-hidden="true" />
@@ -644,7 +639,7 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
               {hashExpanded && (
                 <div className="border-t border-[#1E3A5F] bg-[#09142B] p-5 space-y-3">
                   <p className="text-[11px] leading-relaxed text-[#94A3B8]">
-                    This SHA-256 digest is computed over the normalized canonical snapshot (title, project type, redacted quote, included scope, exclusions, timeline, budget, deliverables, and timestamp). Any tampering changes the hash immediately.
+                    This unique code locks the exact project summary above (title, scope, exclusions, timeline, budget, deliverables, and date). If anything is edited later, the code no longer matches.
                   </p>
                   <div className="rounded-lg border border-[#1E3A5F] bg-[#060D1F] p-3 font-mono text-[11px] break-all text-[#38BDF8]">
                     {record.sha256Hash}
@@ -658,20 +653,20 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
                     >
                       <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                       {hashCheck.status === 'checking'
-                        ? 'Verifying...'
-                        : 'Verify Hash Integrity'}
+                        ? 'Checking...'
+                        : 'Check If Unchanged'}
                     </button>
 
                     {hashCheck.status === 'verified' && (
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-[#34D399]">
                         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        Verified Match — Snapshot Untampered
+                        Verified — Nothing Changed
                       </span>
                     )}
                     {hashCheck.status === 'mismatch' && (
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-[#FDA4AF]">
                         <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-                        Hash Mismatch — Content Altered!
+                        Mismatch — Content Was Changed!
                       </span>
                     )}
                   </div>
@@ -687,7 +682,7 @@ export function ClientSignoffView({ token }: ClientSignoffViewProps) {
                     Confirm Your Decision
                   </h2>
                   <p className="mt-1 text-xs text-[#94A3B8]">
-                    Approving locks this scope snapshot permanently under its SHA-256 fingerprint.
+                    Approving locks this agreed scope permanently so both sides share the exact same record.
                   </p>
                 </div>
 

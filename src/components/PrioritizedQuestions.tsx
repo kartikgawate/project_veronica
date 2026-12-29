@@ -149,7 +149,7 @@ export function PrioritizedQuestions({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h3 className="text-sm font-semibold text-[#F1F5F9]">
-            Prioritized Client Questions
+            Open Questions
           </h3>
           <p className="mt-0.5 text-xs text-[#94A3B8] tabular-nums">
             {resolvedTotal} of {questions.length} resolved · Resolving moves items to Confirmed and boosts Readiness Gate live.
@@ -325,9 +325,6 @@ export function PrioritizedQuestions({
                         <p className="mt-1.5 text-sm font-medium text-[#F1F5F9]">
                           {q.question}
                         </p>
-                        <p className="mt-0.5 text-xs text-[#94A3B8]">
-                          {q.whyItMatters}
-                        </p>
 
                         {/* Quick-pick chips */}
                         <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -370,7 +367,7 @@ export function PrioritizedQuestions({
                                 [q.id]: e.target.value,
                               }))
                             }
-                            placeholder={`Type client confirmation for ${q.briefField}...`}
+                            placeholder={`Type answer for ${q.briefField}...`}
                             aria-label={`Answer for ${q.briefField}`}
                             className="min-w-0 flex-1 rounded-md border border-[#1E3A5F] bg-[#0F1D3D] px-3 py-1.5 text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#38BDF8] focus:outline-none"
                           />

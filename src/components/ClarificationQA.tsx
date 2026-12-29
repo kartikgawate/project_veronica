@@ -98,7 +98,6 @@ export function ClarificationQA({
                 <p className="mt-2 text-sm font-medium text-[#F1F5F9]">
                   {q.question}
                 </p>
-                <p className="mt-1 text-xs text-[#94A3B8]">{q.whyItMatters}</p>
 
                 {/* Quick Option Chips */}
                 <div className="mt-3 flex flex-wrap gap-1.5">
@@ -138,7 +137,7 @@ export function ClarificationQA({
                     onChange={(e) =>
                       setDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                     }
-                    placeholder="Or enter client's explicit answer..."
+                    placeholder="Or type an answer..."
                     className="min-w-0 flex-1 rounded-md border border-[#1E3A5F] bg-[#09142B] px-3 py-1.5 text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#38BDF8] focus:outline-none"
                   />
                   <button

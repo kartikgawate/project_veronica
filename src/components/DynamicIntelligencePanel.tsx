@@ -421,7 +421,6 @@ export function DynamicIntelligencePanel({
                   <p className="mt-1.5 text-sm font-medium text-[#F1F5F9]">
                     {q.question_text}
                   </p>
-                  <p className="mt-0.5 text-xs text-[#94A3B8]">{q.reason}</p>
 
                   {isAnswered && !isEditing ? (
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md bg-[#09142B] px-3 py-2 text-xs">

@@ -108,7 +108,7 @@ export function ClientSignoffModal({
               </span>
             </div>
             <p className="mt-1 truncate text-xs text-[#94A3B8]">
-              {briefTitle} · SHA-256 sealed · 14-day default expiry
+              {briefTitle} · Tamper-locked record · expires in 14 days
             </p>
           </div>
           <button
@@ -149,7 +149,7 @@ export function ClientSignoffModal({
           )}
 
           <p className="text-xs leading-relaxed text-[#CBD5E1]">
-            Share a clean, mobile-friendly view containing only the Project Summary, Included vs Out-of-Scope, Timeline/Budget, Deliverables, pending Critical Questions, and a verifiable SHA-256 Integrity Fingerprint. Internal diagnostics stay hidden.
+            Share a clean, mobile-friendly view containing only the Project Summary, Included vs Out-of-Scope, Timeline/Budget, Deliverables, open questions, and a tamper-proof verification seal. Internal notes stay hidden.
           </p>
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] p-3 text-xs text-[#E2E8F0] cursor-pointer">
