@@ -1,0 +1,638 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 2
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // High-entropy capability workspace ID (zero-login isolation)
+    function isValidWorkspaceId(workspaceId) {
+      return workspaceId is string
+        && workspaceId.size() >= 33
+        && workspaceId.size() <= 83
+        && workspaceId.matches('^ws_[a-zA-Z0-9_\\-]{30,80}$');
+    }
+
+    function isValidZone(zone) {
+      return zone is string && zone in ['BLOCKED', 'CAUTION', 'READY'];
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data)
+        || data[key] == null
+        || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidBrief(data, workspaceId, briefId) {
+      return data.keys().hasAll([
+          'briefId',
+          'workspaceId',
+          'title',
+          'projectType',
+          'language',
+          'readinessScore',
+          'zone',
+          'latestVersion',
+          'isLocked',
+          'hasPiiVault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'briefId',
+          'workspaceId',
+          'title',
+          'projectType',
+          'language',
+          'readinessScore',
+          'zone',
+          'latestVersion',
+          'isLocked',
+          'lockedAt',
+          'escalatedAt',
+          'currentSummary',
+          'hasPiiVault',
+          'vaultId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.briefId is string && data.briefId == briefId && isValidId(data.briefId)
+        && data.workspaceId is string && data.workspaceId == workspaceId && isValidWorkspaceId(data.workspaceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.projectType is string && data.projectType.size() >= 1 && data.projectType.size() <= 160
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 80
+        && (data.readinessScore is int || data.readinessScore is float)
+        && data.readinessScore >= 0 && data.readinessScore <= 100
+        && isValidZone(data.zone)
+        && data.latestVersion is int && data.latestVersion >= 1 && data.latestVersion <= 10000
+        && data.isLocked is bool
+        && data.hasPiiVault is bool
+        && isValidOptionalString(data, 'lockedAt', 64)
+        && isValidOptionalString(data, 'escalatedAt', 64)
+        && isValidOptionalString(data, 'currentSummary', 400)
+        && isValidOptionalString(data, 'vaultId', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBriefVersion(data, workspaceId, briefId, versionId) {
+      return data.keys().hasAll([
+          'versionId',
+          'briefId',
+          'workspaceId',
+          'versionNumber',
+          'action',
+          'changeNote',
+          'readinessScore',
+          'zone',
+          'isLocked',
+          'redactedBriefText',
+          'questionLanguage',
+          'projectType',
+          'language',
+          'canonicalBrief',
+          'deliverables',
+          'answers',
+          'tripwireLogs',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'versionId',
+          'briefId',
+          'workspaceId',
+          'versionNumber',
+          'action',
+          'changeNote',
+          'readinessScore',
+          'zone',
+          'isLocked',
+          'redactedBriefText',
+          'questionLanguage',
+          'projectType',
+          'language',
+          'canonicalBrief',
+          'deliverables',
+          'answers',
+          'tripwireLogs',
+          'vaultId',
+          'createdAt'
+        ])
+        && data.versionId is string && data.versionId == versionId && isValidId(data.versionId)
+        && data.briefId is string && data.briefId == briefId && isValidId(data.briefId)
+        && data.workspaceId is string && data.workspaceId == workspaceId && isValidWorkspaceId(data.workspaceId)
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && data.action is string
+        && data.action in ['analyze', 'snapshot', 'restore', 'sign_off_lock', 'escalate', 'duplicate', 'client_signed_off']
+        && data.changeNote is string && data.changeNote.size() <= 280
+        && (data.readinessScore is int || data.readinessScore is float)
+        && data.readinessScore >= 0 && data.readinessScore <= 100
+        && isValidZone(data.zone)
+        && data.isLocked is bool
+        && data.redactedBriefText is string && data.redactedBriefText.size() <= 25000
+        && data.questionLanguage is string && data.questionLanguage.size() <= 80
+        && data.projectType is string && data.projectType.size() <= 160
+        && data.language is string && data.language.size() <= 80
+        && data.canonicalBrief is map && data.canonicalBrief.keys().size() <= 30
+        && data.deliverables is list && data.deliverables.size() <= 80
+        && (data.deliverables.size() == 0 || data.deliverables[0] is map)
+        && data.answers is map && data.answers.keys().size() <= 80
+        && data.tripwireLogs is list && data.tripwireLogs.size() <= 60
+        && (data.tripwireLogs.size() == 0 || data.tripwireLogs[0] is map)
+        && isValidOptionalString(data, 'vaultId', 64)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSignoffToken(token) {
+      return token is string
+        && token.size() >= 19
+        && token.size() <= 43
+        && token.matches('^so_[a-zA-Z0-9_\\-]{16,40}$');
+    }
+
+    function isValidSignoff(data, token) {
+      return data.keys().hasAll([
+          'token',
+          'workspaceId',
+          'briefId',
+          'status',
+          'isLocked',
+          'sha256Hash',
+          'canonicalPayload',
+          'criticalQuestions',
+          'clientAnswers',
+          'notifyBuilderOnDecision',
+          'expiresAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'token',
+          'workspaceId',
+          'briefId',
+          'status',
+          'isLocked',
+          'sha256Hash',
+          'canonicalPayload',
+          'criticalQuestions',
+          'clientAnswers',
+          'clientName',
+          'clientComment',
+          'notifyBuilderOnDecision',
+          'expiresAtIso',
+          'decidedAtIso',
+          'notificationSentAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.token is string && data.token == token && isValidSignoffToken(data.token)
+        && data.workspaceId is string && isValidWorkspaceId(data.workspaceId)
+        && data.briefId is string && isValidId(data.briefId)
+        && data.status is string
+        && data.status in ['awaiting_client', 'approved', 'changes_requested', 'revoked']
+        && data.isLocked is bool
+        && data.sha256Hash is string && data.sha256Hash.size() == 64 && data.sha256Hash.matches('^[a-f0-9]{64}$')
+        && data.canonicalPayload is map && data.canonicalPayload.keys().size() <= 20
+        && data.criticalQuestions is list && data.criticalQuestions.size() <= 20
+        && (data.criticalQuestions.size() == 0 || data.criticalQuestions[0] is map)
+        && data.clientAnswers is map && data.clientAnswers.keys().size() <= 25
+        && isValidOptionalString(data, 'clientName', 120)
+        && isValidOptionalString(data, 'clientComment', 1500)
+        && data.notifyBuilderOnDecision is bool
+        && data.expiresAtIso is string && data.expiresAtIso.size() >= 10 && data.expiresAtIso.size() <= 64
+        && isValidOptionalString(data, 'decidedAtIso', 64)
+        && isValidOptionalString(data, 'notificationSentAtIso', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketId(ticketId) {
+      return ticketId is string
+        && ticketId.size() >= 5
+        && ticketId.size() <= 32
+        && ticketId.matches('^HV-[A-Z0-9]{6,16}$');
+    }
+
+    function isValidHelplineTicket(data, workspaceId, ticketId) {
+      return data.keys().hasAll([
+          'ticketId',
+          'workspaceId',
+          'category',
+          'redactedSummary',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketId',
+          'workspaceId',
+          'category',
+          'redactedSummary',
+          'maskedReplyEmail',
+          'status',
+          'createdAt'
+        ])
+        && data.ticketId is string && data.ticketId == ticketId && isValidTicketId(data.ticketId)
+        && data.workspaceId is string && data.workspaceId == workspaceId && isValidWorkspaceId(data.workspaceId)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.redactedSummary is string && data.redactedSummary.size() >= 1 && data.redactedSummary.size() <= 1500
+        && isValidOptionalString(data, 'maskedReplyEmail', 160)
+        && data.status is string && data.status in ['sent', 'preview_only', 'failed']
+        && data.createdAt is timestamp;
+    }
+
+    // Disallow listing root workspaces collection so workspaces cannot be enumerated
+    match /workspaces/{workspaceId} {
+      allow read, write: if false;
+
+      match /briefs/{briefId} {
+        allow get: if isValidWorkspaceId(workspaceId)
+          && isValidId(briefId)
+          && existing().workspaceId == workspaceId;
+
+        allow list: if isValidWorkspaceId(workspaceId)
+          && resource.data.workspaceId == workspaceId;
+
+        allow create: if isValidWorkspaceId(workspaceId)
+          && isValidId(briefId)
+          && isValidBrief(incoming(), workspaceId, briefId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidWorkspaceId(workspaceId)
+          && isValidId(briefId)
+          && isValidBrief(incoming(), workspaceId, briefId)
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().briefId == existing().briefId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().latestVersion >= existing().latestVersion
+          && (
+            // Action 1: Save Snapshot or Restore as New Version (always increments latestVersion)
+            (
+              incoming().latestVersion == existing().latestVersion + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
+                'projectType',
+                'language',
+                'readinessScore',
+                'zone',
+                'latestVersion',
+                'currentSummary',
+                'hasPiiVault',
+                'vaultId',
+                'updatedAt'
+              ])
+            )
+            // Action 2: Sign-Off Lock (sets isLocked = true and records lockedAt)
+            || (
+              incoming().isLocked == true
+              && incoming().latestVersion == existing().latestVersion + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'isLocked',
+                'lockedAt',
+                'latestVersion',
+                'readinessScore',
+                'zone',
+                'updatedAt'
+              ])
+            )
+            // Action 3: Escalate / Builder Delivery logged
+            || (
+              incoming().latestVersion == existing().latestVersion + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'escalatedAt',
+                'latestVersion',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidWorkspaceId(workspaceId)
+          && isValidId(briefId)
+          && existing().workspaceId == workspaceId;
+
+        // Immutable version snapshots: updates strictly forbidden
+        match /versions/{versionId} {
+          allow get: if isValidWorkspaceId(workspaceId)
+            && isValidId(briefId)
+            && isValidId(versionId)
+            && existing().workspaceId == workspaceId
+            && existing().briefId == briefId;
+
+          allow list: if isValidWorkspaceId(workspaceId)
+            && isValidId(briefId)
+            && resource.data.workspaceId == workspaceId
+            && resource.data.briefId == briefId;
+
+          allow create: if isValidWorkspaceId(workspaceId)
+            && isValidId(briefId)
+            && isValidId(versionId)
+            && isValidBriefVersion(incoming(), workspaceId, briefId, versionId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/briefs/$(briefId));
+
+          allow update: if false;
+
+          allow delete: if isValidWorkspaceId(workspaceId)
+            && isValidId(briefId)
+            && isValidId(versionId)
+            && existing().workspaceId == workspaceId
+            && existing().briefId == briefId;
+        }
+      }
+
+      // Workspace-scoped immutable helpline escalation tickets (PII-redacted)
+      match /helplineTickets/{ticketId} {
+        allow get: if isValidWorkspaceId(workspaceId)
+          && isValidTicketId(ticketId)
+          && existing().workspaceId == workspaceId;
+
+        allow list: if isValidWorkspaceId(workspaceId)
+          && resource.data.workspaceId == workspaceId;
+
+        allow create: if isValidWorkspaceId(workspaceId)
+          && isValidTicketId(ticketId)
+          && isValidHelplineTicket(incoming(), workspaceId, ticketId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidWorkspaceId(workspaceId)
+          && isValidTicketId(ticketId)
+          && existing().workspaceId == workspaceId;
+      }
+    }
+
+    // Tokenized zero-login Client Sign-Off snapshots (no listing/enumeration allowed)
+    match /signoffs/{token} {
+      allow list: if false;
+
+      allow get: if isValidSignoffToken(token);
+
+      allow create: if isValidSignoffToken(token)
+        && isValidSignoff(incoming(), token)
+        && incoming().status == 'awaiting_client'
+        && incoming().isLocked == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidSignoffToken(token)
+        && isValidSignoff(incoming(), token)
+        && existing().isLocked == false
+        && existing().status != 'approved'
+        && existing().status != 'revoked'
+        && incoming().token == existing().token
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().briefId == existing().briefId
+        && incoming().sha256Hash == existing().sha256Hash
+        && incoming().canonicalPayload == existing().canonicalPayload
+        && incoming().criticalQuestions == existing().criticalQuestions
+        && incoming().notifyBuilderOnDecision == existing().notifyBuilderOnDecision
+        && incoming().expiresAtIso == existing().expiresAtIso
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Client Approve & Lock Sign-Off (terminal immutable state)
+          (
+            incoming().status == 'approved'
+            && incoming().isLocked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'isLocked',
+              'clientName',
+              'clientComment',
+              'clientAnswers',
+              'decidedAtIso',
+              'updatedAt'
+            ])
+          )
+          // Client Request Changes (remains unlocked for builder follow-up)
+          || (
+            incoming().status == 'changes_requested'
+            && incoming().isLocked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'clientName',
+              'clientComment',
+              'clientAnswers',
+              'decidedAtIso',
+              'updatedAt'
+            ])
+          )
+          // Builder Revoke Link (terminal immutable state)
+          || (
+            incoming().status == 'revoked'
+            && incoming().isLocked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'isLocked',
+              'updatedAt'
+            ])
+          )
+        );
+
+      // Approved or locked sign-offs can never be deleted from the client
+      allow delete: if isValidSignoffToken(token)
+        && existing().isLocked == false
+        && existing().status != 'approved';
+    }
+
+    // ---------- Two-Level Weighted Token Ledger & 24h Vote Cap ----------
+    function isValidTokenId(tokenId) {
+      return tokenId is string
+        && tokenId.size() >= 5
+        && tokenId.size() <= 128
+        && tokenId.matches('^tl_[a-z0-9_]+$');
+    }
+
+    function isValidTokenReceiptId(receiptId) {
+      return receiptId is string
+        && receiptId.size() >= 8
+        && receiptId.size() <= 140
+        && receiptId.matches('^tv_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTokenEntry(data, tokenId) {
+      return data.keys().hasAll([
+          'tokenId',
+          'field',
+          'specialization',
+          'tokenKey',
+          'label',
+          'isSeedBaseline',
+          'confirmWeight',
+          'rejectWeight',
+          'priorityVotes',
+          'distinctContributorHashes',
+          'verifiedQuorumCount',
+          'status',
+          'driftScore',
+          'lastUpdatedIso',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenId',
+          'field',
+          'specialization',
+          'tokenKey',
+          'label',
+          'description',
+          'taxonomyGroup',
+          'isSeedBaseline',
+          'confirmWeight',
+          'rejectWeight',
+          'priorityVotes',
+          'distinctContributorHashes',
+          'verifiedQuorumCount',
+          'recentContradictionRatio',
+          'status',
+          'driftScore',
+          'driftReason',
+          'lastUpdatedIso',
+          'updatedAt'
+        ])
+        && data.tokenId is string && data.tokenId == tokenId && isValidTokenId(data.tokenId)
+        && data.field is string && data.field.size() >= 2 && data.field.size() <= 80
+        && data.specialization is string && data.specialization.size() >= 2 && data.specialization.size() <= 80
+        && data.tokenKey is string && data.tokenKey.size() >= 3 && data.tokenKey.size() <= 64
+        && data.tokenKey.matches('^[a-z0-9_]+$')
+        && data.label is string && data.label.size() >= 3 && data.label.size() <= 80
+        && isValidOptionalString(data, 'description', 280)
+        && (!('taxonomyGroup' in data) || data.taxonomyGroup in ['primary', 'more', 'dynamic'])
+        && data.isSeedBaseline is bool
+        && (data.confirmWeight is int || data.confirmWeight is float)
+        && data.confirmWeight >= 0 && data.confirmWeight <= 500
+        && (data.rejectWeight is int || data.rejectWeight is float)
+        && data.rejectWeight >= 0 && data.rejectWeight <= 500
+        && data.priorityVotes is map
+        && data.priorityVotes.keys().hasAll(['foundational', 'flexible', 'optional'])
+        && data.priorityVotes.keys().hasOnly(['foundational', 'flexible', 'optional'])
+        && data.distinctContributorHashes is list && data.distinctContributorHashes.size() <= 200
+        && (data.distinctContributorHashes.size() == 0 || data.distinctContributorHashes[0] is string)
+        && data.verifiedQuorumCount is int && data.verifiedQuorumCount >= 0 && data.verifiedQuorumCount <= 500
+        && (!('recentContradictionRatio' in data)
+          || ((data.recentContradictionRatio is int || data.recentContradictionRatio is float)
+            && data.recentContradictionRatio >= 0 && data.recentContradictionRatio <= 1))
+        && data.status is string
+        && data.status in ['active', 'pending_verification', 'quarantined', 'blocked_stopword']
+        && (data.driftScore is int || data.driftScore is float)
+        && data.driftScore >= 0 && data.driftScore <= 1
+        && isValidOptionalString(data, 'driftReason', 240)
+        && data.lastUpdatedIso is string && data.lastUpdatedIso.size() >= 10 && data.lastUpdatedIso.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVoteReceipt(data, receiptId) {
+      return data.keys().hasAll([
+          'receiptId',
+          'tokenId',
+          'voterIdHash',
+          'tier',
+          'voteAction',
+          'priorityVote',
+          'weight',
+          'utcDayKey',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'receiptId',
+          'tokenId',
+          'voterIdHash',
+          'voterUid',
+          'tier',
+          'voteAction',
+          'priorityVote',
+          'weight',
+          'signoffHash',
+          'utcDayKey',
+          'createdAt'
+        ])
+        && data.receiptId is string && data.receiptId == receiptId && isValidTokenReceiptId(data.receiptId)
+        && data.tokenId is string && isValidTokenId(data.tokenId)
+        && data.voterIdHash is string && data.voterIdHash.size() >= 6 && data.voterIdHash.size() <= 80
+        && (!('voterUid' in data) || data.voterUid == null
+          || (request.auth != null && data.voterUid is string && data.voterUid == request.auth.uid))
+        && data.tier is string && data.tier in ['tier1_anon', 'tier2_signoff']
+        && data.voteAction is string && data.voteAction in ['confirm', 'reject']
+        && data.priorityVote is string && data.priorityVote in ['foundational', 'flexible', 'optional']
+        && (data.weight is int || data.weight is float)
+        && (
+          (data.tier == 'tier1_anon' && data.weight > 0 && data.weight <= 0.25)
+          || (data.tier == 'tier2_signoff'
+            && data.weight > 0 && data.weight <= 1.0
+            && 'signoffHash' in data
+            && data.signoffHash is string
+            && data.signoffHash.size() == 64
+            && data.signoffHash.matches('^[a-f0-9]{64}$'))
+        )
+        && data.utcDayKey is string && data.utcDayKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp;
+    }
+
+    match /token_ledger/{tokenId} {
+      allow get, list: if isValidTokenId(tokenId) || resource.data.tokenId is string;
+
+      // Clients can NEVER create a token directly as "active" or "Seed Baseline"
+      allow create: if isValidTokenId(tokenId)
+        && isValidTokenEntry(incoming(), tokenId)
+        && incoming().status in ['pending_verification', 'quarantined']
+        && incoming().isSeedBaseline == false
+        && incoming().confirmWeight <= 1.0
+        && incoming().rejectWeight <= 1.0
+        && incoming().verifiedQuorumCount <= 1
+        && incoming().updatedAt == request.time;
+
+      // Anonymous/client updates can NEVER promote to "active" or lower an active baseline
+      allow update: if isValidTokenId(tokenId)
+        && isValidTokenEntry(incoming(), tokenId)
+        && incoming().tokenId == existing().tokenId
+        && incoming().field == existing().field
+        && incoming().specialization == existing().specialization
+        && incoming().tokenKey == existing().tokenKey
+        && incoming().isSeedBaseline == existing().isSeedBaseline
+        && incoming().updatedAt == request.time
+        && incoming().confirmWeight >= existing().confirmWeight
+        && incoming().confirmWeight <= existing().confirmWeight + 1.0
+        && incoming().rejectWeight >= existing().rejectWeight
+        && incoming().rejectWeight <= existing().rejectWeight + 1.0
+        && incoming().verifiedQuorumCount >= existing().verifiedQuorumCount
+        && incoming().verifiedQuorumCount <= existing().verifiedQuorumCount + 1
+        && (
+          // Cannot unilaterally promote a pending/quarantined token to active
+          (existing().status != 'active' && incoming().status in ['pending_verification', 'quarantined'])
+          // Cannot demote/alter an active baseline status from the client
+          || (existing().status == 'active' && incoming().status == 'active')
+        );
+
+      allow delete: if false;
+    }
+
+    // Immutable vote receipts keyed by token + hashed actor + UTC day (atomic 24h cap)
+    match /token_votes/{receiptId} {
+      allow get: if isValidTokenReceiptId(receiptId);
+      allow list: if false;
+
+      allow create: if isValidTokenReceiptId(receiptId)
+        && isValidVoteReceipt(incoming(), receiptId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

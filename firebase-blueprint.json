@@ -1,0 +1,435 @@
+{
+  "entities": {
+    "SavedBrief": {
+      "title": "SavedBrief",
+      "description": "Metadata document for a zero-login saved project brief scoped under a high-entropy workspace ID.",
+      "type": "object",
+      "properties": {
+        "briefId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 33,
+          "maxLength": 83,
+          "pattern": "^ws_[a-zA-Z0-9_\\-]{30,80}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "projectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "readinessScore": {
+          "type": "number"
+        },
+        "zone": {
+          "type": "string",
+          "enum": ["BLOCKED", "CAUTION", "READY"]
+        },
+        "latestVersion": {
+          "type": "integer"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "lockedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "escalatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "currentSummary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "hasPiiVault": {
+          "type": "boolean"
+        },
+        "vaultId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "briefId",
+        "workspaceId",
+        "title",
+        "projectType",
+        "language",
+        "readinessScore",
+        "zone",
+        "latestVersion",
+        "isLocked",
+        "hasPiiVault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BriefVersionSnapshot": {
+      "title": "BriefVersionSnapshot",
+      "description": "Immutable version snapshot (v1, v2, ...) of a saved brief with redacted text, canonical brief fields, deliverables, answers, and tripwire logs.",
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 33,
+          "maxLength": 83,
+          "pattern": "^ws_[a-zA-Z0-9_\\-]{30,80}$"
+        },
+        "versionNumber": {
+          "type": "integer"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["analyze", "snapshot", "restore", "sign_off_lock", "escalate", "duplicate", "client_signed_off"]
+        },
+        "changeNote": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "readinessScore": {
+          "type": "number"
+        },
+        "zone": {
+          "type": "string",
+          "enum": ["BLOCKED", "CAUTION", "READY"]
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "redactedBriefText": {
+          "type": "string",
+          "maxLength": 25000
+        },
+        "questionLanguage": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "projectType": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "canonicalBrief": {
+          "type": "object"
+        },
+        "deliverables": {
+          "type": "array"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "tripwireLogs": {
+          "type": "array"
+        },
+        "vaultId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "versionId",
+        "briefId",
+        "workspaceId",
+        "versionNumber",
+        "action",
+        "changeNote",
+        "readinessScore",
+        "zone",
+        "isLocked",
+        "redactedBriefText",
+        "questionLanguage",
+        "projectType",
+        "language",
+        "canonicalBrief",
+        "deliverables",
+        "answers",
+        "tripwireLogs",
+        "createdAt"
+      ]
+    },
+    "ClientSignoff": {
+      "title": "ClientSignoff",
+      "description": "Tokenized zero-login client sign-off snapshot with canonical SHA-256 integrity hash, 14-day expiry, and immutable approval locking.",
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 19,
+          "maxLength": 43,
+          "pattern": "^so_[a-zA-Z0-9_\\-]{16,40}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 33,
+          "maxLength": 83,
+          "pattern": "^ws_[a-zA-Z0-9_\\-]{30,80}$"
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting_client", "approved", "changes_requested", "revoked"]
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "sha256Hash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "canonicalPayload": {
+          "type": "object"
+        },
+        "criticalQuestions": {
+          "type": "array"
+        },
+        "clientAnswers": {
+          "type": "object"
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientComment": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "notifyBuilderOnDecision": {
+          "type": "boolean"
+        },
+        "expiresAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "decidedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "notificationSentAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "token",
+        "workspaceId",
+        "briefId",
+        "status",
+        "isLocked",
+        "sha256Hash",
+        "canonicalPayload",
+        "criticalQuestions",
+        "clientAnswers",
+        "notifyBuilderOnDecision",
+        "expiresAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HelplineTicket": {
+      "title": "HelplineTicket",
+      "description": "PII-redacted escalation ticket logged from the Guided Helpline drawer.",
+      "type": "object",
+      "properties": {
+        "ticketId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^HV-[A-Z0-9]{6,16}$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 33,
+          "maxLength": 83,
+          "pattern": "^ws_[a-zA-Z0-9_\\-]{30,80}$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "redactedSummary": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "maskedReplyEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "preview_only", "failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ticketId",
+        "workspaceId",
+        "category",
+        "redactedSummary",
+        "status",
+        "createdAt"
+      ]
+    },
+    "TokenLedgerEntry": {
+      "title": "TokenLedgerEntry",
+      "description": "Two-level Field → Specialization weighted requirement pattern entry with stop-word/drift status and hashed contributor list (zero PII).",
+      "type": "object",
+      "properties": {
+        "tokenId": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^tl_[a-z0-9_]+$" },
+        "field": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "specialization": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "tokenKey": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-z0-9_]+$" },
+        "label": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 280 },
+        "taxonomyGroup": { "type": "string", "enum": ["primary", "more", "dynamic"] },
+        "isSeedBaseline": { "type": "boolean" },
+        "confirmWeight": { "type": "number" },
+        "rejectWeight": { "type": "number" },
+        "priorityVotes": { "type": "object" },
+        "distinctContributorHashes": { "type": "array" },
+        "verifiedQuorumCount": { "type": "integer" },
+        "recentContradictionRatio": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending_verification", "quarantined", "blocked_stopword"]
+        },
+        "driftScore": { "type": "number" },
+        "driftReason": { "type": "string", "maxLength": 240 },
+        "lastUpdatedIso": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tokenId",
+        "field",
+        "specialization",
+        "tokenKey",
+        "label",
+        "isSeedBaseline",
+        "confirmWeight",
+        "rejectWeight",
+        "priorityVotes",
+        "distinctContributorHashes",
+        "verifiedQuorumCount",
+        "status",
+        "driftScore",
+        "lastUpdatedIso",
+        "updatedAt"
+      ]
+    },
+    "TokenVoteReceipt": {
+      "title": "TokenVoteReceipt",
+      "description": "Immutable daily vote receipt enforcing max 1 vote per hashed actor per token per UTC day (zero raw IPs/emails).",
+      "type": "object",
+      "properties": {
+        "receiptId": { "type": "string", "minLength": 8, "maxLength": 140, "pattern": "^tv_[a-zA-Z0-9_\\-]+$" },
+        "tokenId": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^tl_[a-z0-9_]+$" },
+        "voterIdHash": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voterUid": { "type": "string", "maxLength": 128 },
+        "tier": { "type": "string", "enum": ["tier1_anon", "tier2_signoff"] },
+        "voteAction": { "type": "string", "enum": ["confirm", "reject"] },
+        "priorityVote": { "type": "string", "enum": ["foundational", "flexible", "optional"] },
+        "weight": { "type": "number" },
+        "signoffHash": { "type": "string", "maxLength": 64 },
+        "utcDayKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "receiptId",
+        "tokenId",
+        "voterIdHash",
+        "tier",
+        "voteAction",
+        "priorityVote",
+        "weight",
+        "utcDayKey",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}/briefs/{briefId}": {
+      "schema": { "$ref": "#/entities/SavedBrief" },
+      "description": "Workspace-scoped saved project briefs (metadata only; PII redacted before write)."
+    },
+    "/workspaces/{workspaceId}/briefs/{briefId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/BriefVersionSnapshot" },
+      "description": "Immutable brief version snapshots supporting side-by-side diffs and restore-as-new-version."
+    },
+    "/workspaces/{workspaceId}/helplineTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/HelplineTicket" },
+      "description": "Workspace-scoped immutable helpline escalation tickets (PII-redacted)."
+    },
+    "/signoffs/{token}": {
+      "schema": { "$ref": "#/entities/ClientSignoff" },
+      "description": "Tokenized zero-login client sign-off snapshots with immutable locking once approved or revoked."
+    },
+    "/token_ledger/{tokenId}": {
+      "schema": { "$ref": "#/entities/TokenLedgerEntry" },
+      "description": "Two-level Field → Specialization weighted token ledger blocking direct client promotion to active."
+    },
+    "/token_votes/{receiptId}": {
+      "schema": { "$ref": "#/entities/TokenVoteReceipt" },
+      "description": "Immutable daily vote receipts enforcing the 24h per-user cap with hashed contributor IDs only."
+    }
+  }
+}

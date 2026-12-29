@@ -48,11 +48,11 @@ export function JsonExportPanel({
           <button
             type="button"
             onClick={() => onCopyJson(jsonText)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-1.5 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#38BDF8]/60 hover:text-white whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-1.5 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#38BDF8] hover:text-[#F1F5F9] whitespace-nowrap cursor-pointer"
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+                <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
                 Copied
               </>
             ) : (
@@ -93,7 +93,7 @@ export function JsonExportPanel({
       </div>
 
       {expanded && (
-        <pre className="mt-4 max-h-[380px] overflow-auto rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4 font-mono text-xs leading-relaxed text-[#7DD3FC]">
+        <pre className="mt-4 max-h-[380px] overflow-auto rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4 font-mono text-xs leading-relaxed text-[#38BDF8]">
           <code>{jsonText}</code>
         </pre>
       )}

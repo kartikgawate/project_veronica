@@ -3,7 +3,35 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { intelligenceRouter } from './server/intelligenceRoutes.ts';
+import {
+  aiRouteLimiter,
+  handleHelplineEscalate,
+  handleTripwireAnalyze,
+  helplineRouteLimiter,
+  intelligenceRouter,
+} from './server/intelligenceRoutes.ts';
+import {
+  handleTokenActorHash,
+  handleTokenEvaluateVote,
+  handleTokenGuardCheck,
+  tokenGuardRateLimiter,
+} from './server/tokenGuard.ts';
+import {
+  handleJiraPush,
+  handleNotionPush,
+  handleOutboundWebhook,
+  handleTrelloPush,
+  integrationsRateLimiter,
+} from './server/integrations.ts';
+import { handleExportPdf } from './server/pdfExport.ts';
+import {
+  handleWhatsAppInboxAck,
+  handleWhatsAppInboxList,
+  handleWhatsAppIncoming,
+  handleWhatsAppSimulate,
+  handleWhatsAppVerify,
+  whatsappRateLimiter,
+} from './server/whatsappWebhook.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,9 +39,44 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '512kb' }));
+
+  // Meta WhatsApp webhook MUST use express.raw BEFORE express.json() so HMAC-SHA256 matches exact bytes
+  app.get('/api/webhooks/whatsapp', whatsappRateLimiter, handleWhatsAppVerify);
+  app.post(
+    '/api/webhooks/whatsapp',
+    whatsappRateLimiter,
+    express.raw({ type: 'application/json', limit: '100kb' }),
+    handleWhatsAppIncoming
+  );
+
+  app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', intelligenceRouter);
+  // Aliases for non-/api clients sharing the exact same handlers and rate limiters
+  app.post('/tripwire/analyze', aiRouteLimiter, handleTripwireAnalyze);
+  app.post('/helpline/escalate', helplineRouteLimiter, handleHelplineEscalate);
+  // Two-level Token Ledger anti-poisoning guard routes + aliases
+  app.post('/api/token-ledger/check', tokenGuardRateLimiter, handleTokenGuardCheck);
+  app.post('/token-ledger/check', tokenGuardRateLimiter, handleTokenGuardCheck);
+  app.post('/api/token-ledger/actor-hash', tokenGuardRateLimiter, handleTokenActorHash);
+  app.post('/token-ledger/actor-hash', tokenGuardRateLimiter, handleTokenActorHash);
+  app.post('/api/token-ledger/evaluate-vote', tokenGuardRateLimiter, handleTokenEvaluateVote);
+  app.post('/token-ledger/evaluate-vote', tokenGuardRateLimiter, handleTokenEvaluateVote);
+
+  // Branded server-side PDF export (Executive white + cobalt A4 with script guard & symbol normalization)
+  app.post('/api/export/pdf', integrationsRateLimiter, handleExportPdf);
+
+  // External tool integrations (rate-limited, Zod-validated, server-only secrets, honest Preview/Offline Mode)
+  app.post('/api/integrations/notion', integrationsRateLimiter, handleNotionPush);
+  app.post('/api/integrations/jira', integrationsRateLimiter, handleJiraPush);
+  app.post('/api/integrations/trello', integrationsRateLimiter, handleTrelloPush);
+  app.post('/api/integrations/webhook', integrationsRateLimiter, handleOutboundWebhook);
+
+  // Workspace-scoped WhatsApp tester & manual inbox pull routes
+  app.post('/api/webhooks/whatsapp/simulate', whatsappRateLimiter, handleWhatsAppSimulate);
+  app.get('/api/webhooks/whatsapp/inbox', whatsappRateLimiter, handleWhatsAppInboxList);
+  app.post('/api/webhooks/whatsapp/inbox/ack', whatsappRateLimiter, handleWhatsAppInboxAck);
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
@@ -24,7 +87,23 @@ async function startServer() {
       res: express.Response,
       _next: express.NextFunction
     ) => {
-      console.error('Unhandled server error:', err instanceof Error ? err.message : err);
+      const typedErr = err as { type?: string; status?: number; message?: string };
+      if (typedErr?.type === 'entity.too.large' || typedErr?.status === 413) {
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Request payload exceeds the 100kb limit.' });
+        }
+        return;
+      }
+      if (
+        typedErr?.type === 'entity.parse.failed' ||
+        (err instanceof SyntaxError && (err as { status?: number }).status === 400)
+      ) {
+        if (!res.headersSent) {
+          res.status(400).json({ error: 'Invalid JSON request body.' });
+        }
+        return;
+      }
+      console.error('Unhandled server error:', err instanceof Error ? err.message : 'Unknown error');
       if (!res.headersSent) {
         res.status(500).json({ error: 'Internal server error.' });
       }

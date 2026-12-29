@@ -109,7 +109,7 @@ const FEATURE_RULES: PatternRule[] = [
     regex: /\b(?:Razorpay\s+payment\s+gateway|Stripe\s+payment\s+gateway|payment\s+gateway|Razorpay|Stripe|UPI\s+checkout|online\s+payments?)\b/i,
     defaultCategory: 'New Scope',
     inScopeCheck: /\b(payment|razorpay|stripe|upi|checkout)\b/i,
-    reason: () => 'Payment processing was not agreed in the active project scope.',
+    reason: () => 'Payment processing is not listed in the current requested scope.',
     impactNote: 'Adds KYC/API setup, webhook handling, failure recovery, and billing QA.',
     scheduleRisk: 'High',
     costRisk: 'Critical',
@@ -142,11 +142,11 @@ const FEATURE_RULES: PatternRule[] = [
   },
   {
     id: 'chatbot-analytics',
-    regex: /\b(?:chatbot|push\s+notifications?|blog\s+CMS|multi[- ]?language\s+support|SMS\s+integration|email\s+automation)\b/i,
+    regex: /\b(?:AI\s+chatbot|chatbot|live\s+GPS\s+tracking|GPS\s+tracking|real[- ]?time\s+tracking|order\s+tracking|push\s+notifications?|blog\s+CMS|multi[- ]?language\s+support|SMS\s+integration|email\s+automation|analytics\s+dashboard)\b/gi,
     defaultCategory: 'New Scope',
-    inScopeCheck: /\b(chatbot|push\s+notification|blog|cms|multi[- ]?language|sms\s+integration|email\s+automation)\b/i,
-    reason: () => 'External automation or content system is not listed in Included Features.',
-    impactNote: 'Requires extra service configuration, copy/templates, and integration testing.',
+    inScopeCheck: /\b(chatbot|gps\s+tracking|real[- ]?time\s+tracking|order\s+tracking|push\s+notification|blog|cms|multi[- ]?language|sms\s+integration|email\s+automation|analytics\s+dashboard)\b/i,
+    reason: () => 'External automation, tracking, or content system is not listed in Included Features.',
+    impactNote: 'Requires extra service configuration, backend integration, and QA testing.',
     scheduleRisk: 'Medium',
     costRisk: 'Medium',
     scopeRisk: 'High',
@@ -191,7 +191,7 @@ const CLARIFICATION_RULES: PatternRule[] = [
     id: 'brand-copy-details',
     regex: /\b(?:brand\s+colors?|font\s+preference|address\s+details|phone\s+number|email\s+address|social\s+links?|footer\s+links?|map\s+pin)\b/i,
     defaultCategory: 'Clarification',
-    reason: () => 'Supplies concrete contact or styling inputs for already-agreed UI elements.',
+    reason: () => 'Supplies concrete contact or styling inputs for items in the current brief.',
     impactNote: 'Safe inline adjustment during normal UI assembly.',
     scheduleRisk: 'Low',
     costRisk: 'Low',
@@ -202,7 +202,7 @@ const CLARIFICATION_RULES: PatternRule[] = [
 const CONTRADICTION_RULES: PatternRule[] = [
   {
     id: 'same-budget-freeze',
-    regex: /\b(?:same\s+budget(?:\s+please)?|no\s+extra\s+(?:cost|charge|budget)|without\s+extra\s+cost|for\s+free|keep\s+the\s+same\s+price)\b/i,
+    regex: /\b(?:same\s+budget(?:\s+please)?|no\s+extra\s+(?:cost|charge|budget)|without\s+extra\s+cost|for\s+free|keep\s+the\s+same\s+price)\b/gi,
     defaultCategory: 'Contradiction',
     reason: (_c, brief) =>
       brief.budget && brief.budget !== 'To be confirmed'
@@ -215,11 +215,11 @@ const CONTRADICTION_RULES: PatternRule[] = [
   },
   {
     id: 'skip-mobile',
-    regex: /\b(?:skip|drop|remove|ignore)\s+(?:the\s+)?mobile\s+(?:version|responsiveness|view|support)\b/i,
+    regex: /\b(?:skip|drop|remove|ignore|forget|cut|omit|without)\s+(?:the\s+)?mobile(?:\s+(?:version|responsiveness|view|support|layout|design|app|site))?\b/gi,
     defaultCategory: 'Contradiction',
     reason: (_c, brief) =>
       /mobile|responsive/i.test(brief.includedFeatures + ' ' + brief.technicalConstraints)
-        ? 'Reverses the confirmed mobile responsiveness requirement in the active brief.'
+        ? 'Reverses the mobile responsiveness requirement in the current brief.'
         : 'Removes baseline mobile support, conflicting with standard multi-device web delivery.',
     impactNote: 'Creates UX/SEO regressions and risks rework once mobile visitors test the site.',
     scheduleRisk: 'Low',
@@ -228,11 +228,11 @@ const CONTRADICTION_RULES: PatternRule[] = [
   },
   {
     id: 'timeline-compression',
-    regex: /\b(?:done\s+in\s+\d+\s*(?:hours?|days?)\s+instead\s+of\s+\d+\s*(?:days?|weeks?|months?)|\d+\s*(?:hours?|days?)\s+instead\s+of\s+\d+\s*(?:days?|weeks?|months?)|cut\s+the\s+deadline|need\s+it\s+tomorrow)\b/i,
+    regex: /\b(?:(?:make|move|set|change|push)\s+(?:the\s+)?deadline\s+(?:to\s+)?\d+\s*(?:hours?|days?|weeks?|months?)(?:\s+instead\s+of\s+\d+\s*(?:hours?|days?|weeks?|months?))?|(?:done\s+in\s+)?\d+\s*(?:hours?|days?|weeks?|months?)\s+instead\s+of\s+\d+\s*(?:hours?|days?|weeks?|months?)|cut\s+the\s+deadline|need\s+it\s+tomorrow|earlier\s+deadline|sooner\s+than\s+planned)\b/gi,
     defaultCategory: 'Contradiction',
     reason: (_c, brief) =>
       brief.timelineDeadline && brief.timelineDeadline !== 'To be confirmed'
-        ? `Directly contradicts the agreed timeline (${brief.timelineDeadline}).`
+        ? `Directly contradicts the current requested timeline (${brief.timelineDeadline}).`
         : 'Compresses schedule aggressively without reducing deliverable scope.',
     impactNote: 'Severe delivery risk; requires dropping features or adding dedicated sprint capacity.',
     scheduleRisk: 'Critical',
@@ -241,10 +241,10 @@ const CONTRADICTION_RULES: PatternRule[] = [
   },
   {
     id: 'drop-feature',
-    regex: /\b(?:skip|cancel|drop|remove)\s+(?:the\s+)?(?:booking|payment|menu|maps?|order\s+tracking)\b/i,
+    regex: /\b(?:skip|cancel|drop|remove|cut|omit)\s+(?:the\s+)?(?:online\s+)?(?:booking|bookings|appointment|appointments|payment|payments|menu|catalog|gallery|contact(?:\s+form)?|search|filter|filters|notifications?|maps?|order\s+tracking|tracking|delivery|reviews?|dashboard|admin|login|checkout|cart|whatsapp)\b/gi,
     defaultCategory: 'Contradiction',
-    reason: () => 'Conflicts with an explicit feature currently tracked in the active brief.',
-    impactNote: 'Changes agreed deliverables and requires updated sign-off before development continues.',
+    reason: () => 'Removes or conflicts with a feature tracked in the current brief.',
+    impactNote: 'Changes requested deliverables and requires written confirmation before development continues.',
     scheduleRisk: 'Medium',
     costRisk: 'Medium',
     scopeRisk: 'High',
@@ -265,15 +265,18 @@ function extractNumericDays(text: string): number | null {
 
 function buildPoliteReplies(
   matches: TripwireMatch[],
-  brief: EditableBriefFields
+  brief: EditableBriefFields,
+  isSignedOff = false
 ): { emailReply: string; whatsappReply: string } {
+  const scopeLabel = isSignedOff ? 'agreed scope' : 'current requested scope';
+  const briefLabel = isSignedOff ? 'original approved brief' : 'current brief';
   const newScope = matches.filter((m) => m.category === 'New Scope');
   const clarifications = matches.filter((m) => m.category === 'Clarification');
   const contradictions = matches.filter((m) => m.category === 'Contradiction');
 
   if (matches.length === 0) {
     const emptyMsg =
-      'Thanks for the follow-up message! We checked it against the active project brief and did not flag any unapproved scope additions or timeline conflicts. We will proceed as planned.';
+      `Thanks for the follow-up message! We checked it against the ${scopeLabel} and did not flag any new scope additions or timeline conflicts. We will proceed with the current plan.`;
     return { emailReply: emptyMsg, whatsappReply: emptyMsg };
   }
 
@@ -283,14 +286,14 @@ function buildPoliteReplies(
     '',
     'Hi,',
     '',
-    'Thanks for sending over these updates. We checked them against our active project brief so there are no surprises later:',
+    `Thanks for sending over these updates. We checked them against the ${scopeLabel} so there are no surprises later:`,
     '',
   ];
 
   if (clarifications.length > 0) {
-    emailLines.push('1. Confirmed Clarifications (Included — No Extra Cost)');
+    emailLines.push('1. Clarifications (Included — No Extra Cost)');
     clarifications.forEach((m) =>
-      emailLines.push(`   - "${m.clause}" — noted and included in the existing scope.`)
+      emailLines.push(`   - "${m.clause}" — noted and included in the ${scopeLabel}.`)
     );
     emailLines.push('');
   }
@@ -299,7 +302,7 @@ function buildPoliteReplies(
     emailLines.push('2. New Scope Requests (Separate Add-on Estimate)');
     newScope.forEach((m) =>
       emailLines.push(
-        `   - "${m.clause}" — outside the current agreement. We can log this as an optional add-on with an updated timeline and quote.`
+        `   - "${m.clause}" — outside the ${scopeLabel}. We can log this as an optional add-on with an updated timeline and quote.`
       )
     );
     emailLines.push('');
@@ -314,7 +317,7 @@ function buildPoliteReplies(
   }
 
   emailLines.push(
-    'Please let us know whether you prefer to keep the original approved brief or confirm the updated add-ons and timeline in writing.'
+    `Please let us know whether you prefer to keep the ${briefLabel} or confirm the updated add-ons and timeline in writing.`
   );
   emailLines.push('');
   emailLines.push('Best regards,');
@@ -344,7 +347,9 @@ function buildPoliteReplies(
   }
 
   waLines.push(
-    'Should we keep the current brief as agreed, or send a quick add-on estimate for the extras?'
+    isSignedOff
+      ? 'Should we keep the agreed scope as signed off, or send a quick add-on estimate for the extras?'
+      : 'Should we keep the current requested scope, or send a quick add-on estimate for the extras?'
   );
 
   return {
@@ -354,14 +359,15 @@ function buildPoliteReplies(
 }
 
 /**
- * Deterministic client-side scope-creep classifier.
+ * Deterministic scope-creep classifier.
  * Compares pasted follow-up text directly against active Editable Project Brief
- * fields and produces real JavaScript [char_start:char_end] offsets.
+ * fields and produces real JavaScript [char_start:char_end] offsets for EVERY match.
  */
 export function analyzeFollowUpMessage(
   inputText: string,
   brief: EditableBriefFields,
-  originalAnalyzedText: string
+  originalAnalyzedText: string,
+  isSignedOff = false
 ): TripwireResult {
   const trimmed = inputText;
   const activeScopeBlob = `${brief.includedFeatures} ${brief.technicalConstraints} ${originalAnalyzedText}`;
@@ -373,47 +379,50 @@ export function analyzeFollowUpMessage(
 
   const runRuleSet = (rules: PatternRule[]) => {
     for (const rule of rules) {
-      const rx = new RegExp(rule.regex.source, rule.regex.flags.replace('g', ''));
-      const m = rx.exec(trimmed);
-      if (!m || m.index === undefined) continue;
+      const baseFlags = rule.regex.flags.includes('g')
+        ? rule.regex.flags
+        : `${rule.regex.flags}g`;
+      const rx = new RegExp(rule.regex.source, baseFlags);
+      for (const m of trimmed.matchAll(rx)) {
+        if (m.index === undefined) continue;
+        const start = m.index;
+        const end = start + m[0].length;
+        if (overlaps(start, end)) continue;
 
-      const start = m.index;
-      const end = start + m[0].length;
-      if (overlaps(start, end)) continue;
+        const alreadyInScope =
+          rule.defaultCategory === 'New Scope' &&
+          rule.inScopeCheck &&
+          rule.inScopeCheck.test(activeScopeBlob);
 
-      const alreadyInScope =
-        rule.defaultCategory === 'New Scope' &&
-        rule.inScopeCheck &&
-        rule.inScopeCheck.test(activeScopeBlob);
+        const category: TripwireCategory = alreadyInScope
+          ? 'Clarification'
+          : rule.defaultCategory;
 
-      const category: TripwireCategory = alreadyInScope
-        ? 'Clarification'
-        : rule.defaultCategory;
+        usedRanges.push({ start, end });
+        const exactClause = trimmed.slice(start, end);
 
-      usedRanges.push({ start, end });
-      const exactClause = trimmed.slice(start, end);
-
-      matches.push({
-        id: `tw-${rule.id}-${start}`,
-        clauseKey: `${rule.id}:${exactClause.toLowerCase()}`,
-        category,
-        clause: exactClause,
-        char_start: start,
-        char_end: end,
-        reason: alreadyInScope
-          ? `"${exactClause}" already appears in the active brief; treating as a detail clarification.`
-          : rule.reason(exactClause, brief),
-        impactNote: alreadyInScope
-          ? 'Confirms an existing requirement rather than introducing new build scope.'
-          : rule.impactNote,
-        scheduleRisk: alreadyInScope ? 'Low' : rule.scheduleRisk,
-        costRisk: alreadyInScope ? 'Low' : rule.costRisk,
-        scopeRisk: alreadyInScope ? 'Low' : rule.scopeRisk,
-        suggestedEarsStatement:
-          category === 'New Scope' && rule.toEars
-            ? rule.toEars(exactClause)
-            : undefined,
-      });
+        matches.push({
+          id: `tw-${rule.id}-${start}`,
+          clauseKey: `${rule.id}:${exactClause.toLowerCase()}`,
+          category,
+          clause: exactClause,
+          char_start: start,
+          char_end: end,
+          reason: alreadyInScope
+            ? `"${exactClause}" already appears in the current brief; treating as a detail clarification.`
+            : rule.reason(exactClause, brief),
+          impactNote: alreadyInScope
+            ? 'Confirms an existing requirement rather than introducing new build scope.'
+            : rule.impactNote,
+          scheduleRisk: alreadyInScope ? 'Low' : rule.scheduleRisk,
+          costRisk: alreadyInScope ? 'Low' : rule.costRisk,
+          scopeRisk: alreadyInScope ? 'Low' : rule.scopeRisk,
+          suggestedEarsStatement:
+            category === 'New Scope' && rule.toEars
+              ? rule.toEars(exactClause)
+              : undefined,
+        });
+      }
     }
   };
 
@@ -425,10 +434,9 @@ export function analyzeFollowUpMessage(
   // Additional dynamic deadline comparison against active brief Timeline/Deadline
   const briefDays = extractNumericDays(brief.timelineDeadline);
   if (briefDays !== null) {
-    const deadlineCue = /\b(?:in|within|by)\s+\d+\s*(?:hours?|days?|weeks?|months?)\b/i.exec(
-      trimmed
-    );
-    if (deadlineCue && deadlineCue.index !== undefined) {
+    const deadlineRx = /\b(?:in|within|by)\s+\d+\s*(?:hours?|days?|weeks?|months?)\b/gi;
+    for (const deadlineCue of trimmed.matchAll(deadlineRx)) {
+      if (deadlineCue.index === undefined) continue;
       const start = deadlineCue.index;
       const end = start + deadlineCue[0].length;
       const requestedDays = extractNumericDays(deadlineCue[0]);
@@ -442,7 +450,7 @@ export function analyzeFollowUpMessage(
           clause: exactClause,
           char_start: start,
           char_end: end,
-          reason: `Shortens delivery below the active brief deadline (${brief.timelineDeadline}).`,
+          reason: `Shortens delivery below the current requested timeline (${brief.timelineDeadline}).`,
           impactNote: 'Compressed window requires scope reduction or rush capacity.',
           scheduleRisk: 'Critical',
           costRisk: 'High',
@@ -470,18 +478,19 @@ export function analyzeFollowUpMessage(
   }
   const overall = maxRisk(maxRisk(schedule, cost), scope);
 
-  let headline = 'No scope creep or conflicts detected against the active brief.';
+  const scopeWord = isSignedOff ? 'agreed scope' : 'current requested scope';
+  let headline = `No scope creep or conflicts detected against the ${scopeWord}.`;
   if (counts.contradiction > 0 && counts.newScope > 0) {
     headline = 'Both unapproved scope additions and direct brief conflicts detected — pause build until re-aligned.';
   } else if (counts.contradiction > 0) {
-    headline = 'Direct contradiction with the active deadline, budget, or constraint — confirm change in writing.';
+    headline = 'Direct contradiction with the current timeline, budget, or constraint — confirm change in writing.';
   } else if (counts.newScope > 0) {
-    headline = 'Unstated features detected outside active scope — quote as Add-on Deliverables before building.';
+    headline = `Unstated features detected outside the ${scopeWord} — quote as Add-on Deliverables before building.`;
   } else if (counts.clarification > 0) {
-    headline = 'Follow-up refines existing agreed details only — safe to incorporate.';
+    headline = `Follow-up refines items in the ${scopeWord} — safe to incorporate.`;
   }
 
-  const { emailReply, whatsappReply } = buildPoliteReplies(matches, brief);
+  const { emailReply, whatsappReply } = buildPoliteReplies(matches, brief, isSignedOff);
 
   return {
     inputText: trimmed,

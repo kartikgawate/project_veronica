@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { maskEmailAddress, redactPii } from '../src/piiRedactor.ts';
@@ -11,13 +11,50 @@ import {
   type DynamicRequirement,
   type ProjectIntelligenceResult,
 } from '../src/projectIntelligence.ts';
+import type { EditableBriefFields } from '../src/step3.ts';
+import {
+  analyzeFollowUpMessage,
+  type RiskLevel,
+  type TripwireCategory,
+  type TripwireMatch,
+  type TripwireResult,
+} from '../src/tripwire.ts';
+import {
+  getPiiVaultStatus,
+  handleVaultDelete,
+  handleVaultRehydrate,
+  handleVaultStore,
+  noStoreVaultHeaders,
+} from './piiVault.ts';
+import { getIntegrationsHealthFlags } from './integrations.ts';
 
 export const intelligenceRouter = express.Router();
 
-const DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-helium').trim() || 'gemini-helium';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const DEPRECATED_MODEL_PATTERN = /^gemini-(1\.5|2\.0|2\.5|pro\b)/i;
+
+function resolveSupportedModel(raw: string | undefined, fallback: string): string {
+  const candidate = (raw || '').trim();
+  if (!candidate || DEPRECATED_MODEL_PATTERN.test(candidate)) {
+    return fallback;
+  }
+  return candidate;
+}
+
+const DEFAULT_MODEL = resolveSupportedModel(
+  process.env.VERONICA_PRIMARY_MODEL,
+  'gemini-3.5-flash-lite'
+);
+const FALLBACK_MODEL = resolveSupportedModel(
+  process.env.GEMINI_MODEL && process.env.GEMINI_MODEL.trim() !== DEFAULT_MODEL
+    ? process.env.GEMINI_MODEL
+    : undefined,
+  DEFAULT_MODEL === 'gemini-3.5-flash-lite' ? 'gemini-helium' : 'gemini-3.5-flash-lite'
+);
 const MODEL_CANDIDATES = Array.from(new Set([DEFAULT_MODEL, FALLBACK_MODEL]));
-const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
+const RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
+const TRANSIENT_COOLDOWN_MS = 5 * 60 * 1000;
+const PRIMARY_REQUEST_TIMEOUT_MS = 18_000;
+const FALLBACK_REQUEST_TIMEOUT_MS = 22_000;
 const modelCooldownUntil = new Map<string, number>();
 
 function hasRealGeminiKey(): boolean {
@@ -25,53 +62,187 @@ function hasRealGeminiKey(): boolean {
   return Boolean(key && key !== 'MY_GEMINI_API_KEY' && key.length > 10);
 }
 
+function hasResendKeyConfigured(): boolean {
+  const key = (process.env.RESEND_API_KEY || '').trim();
+  const from = (process.env.EMAIL_FROM || '').trim();
+  return Boolean(key && from);
+}
+
+function hasSmtpConfigured(): boolean {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  const from = (process.env.EMAIL_FROM || '').trim();
+  return Boolean(host && user && pass && from);
+}
+
+function hasFirebaseConfigured(): boolean {
+  return Boolean(
+    (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+      (process.env.FIREBASE_CONFIG || '').trim()
+  );
+}
+
+// Per-IP sliding-window rate limiter factory (returns HTTP 429 with Retry-After)
+export function createSlidingWindowRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  message: string;
+}) {
+  const buckets = new Map<string, number[]>();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const windowStart = now - options.windowMs;
+    const recent = (buckets.get(ip) || []).filter((ts) => ts > windowStart);
+
+    // Prevent unbounded map growth in long-running containers
+    if (buckets.size > 2000) {
+      for (const [key, timestamps] of buckets.entries()) {
+        if (timestamps.every((ts) => ts <= windowStart)) {
+          buckets.delete(key);
+        }
+      }
+    }
+
+    if (recent.length >= options.maxRequests) {
+      const oldest = recent[0];
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + options.windowMs - now) / 1000));
+      buckets.set(ip, recent);
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: options.message });
+      return;
+    }
+
+    recent.push(now);
+    buckets.set(ip, recent);
+    next();
+  };
+}
+
+const apiGeneralLimiter = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  message: 'Too many requests. Please wait a moment and try again.',
+});
+
+export const aiRouteLimiter = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 20,
+  message: 'AI analysis rate limit reached. Please retry in a few seconds.',
+});
+
+const vaultRouteLimiter = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  message: 'PII vault rate limit reached. Please retry in a few seconds.',
+});
+
+export const helplineRouteLimiter = createSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 10,
+  message: 'Escalation rate limit reached. Please wait a minute before submitting again.',
+});
+
+intelligenceRouter.use(apiGeneralLimiter);
+
+// Optional server-side AES-256-GCM PII Vault routes (never caches, strictly rate-limited)
+intelligenceRouter.post('/pii-vault/store', vaultRouteLimiter, noStoreVaultHeaders, handleVaultStore);
+intelligenceRouter.post('/pii-vault/rehydrate', vaultRouteLimiter, noStoreVaultHeaders, handleVaultRehydrate);
+intelligenceRouter.delete('/pii-vault/:vaultId', vaultRouteLimiter, noStoreVaultHeaders, handleVaultDelete);
+
+function getGenerationConfigForModel(model: string):
+  | { thinking_level: 'minimal' | 'low' }
+  | undefined {
+  if (model === 'gemini-3.5-flash-lite') {
+    return undefined;
+  }
+  if (model === 'gemini-helium') {
+    return { thinking_level: 'minimal' };
+  }
+  return { thinking_level: 'low' };
+}
+
 async function runGeminiInteractionWithFailover(params: {
   system_instruction: string;
   input: string;
+  schema?: Record<string, unknown>;
 }): Promise<{ rawOutput: string; modelUsed: string }> {
   const ai = getAiClient();
   const now = Date.now();
   const activeModels = MODEL_CANDIDATES.filter(
     (model) => (modelCooldownUntil.get(model) ?? 0) <= now
   );
-  // If every model is in cooldown, still probe the fallback model once so recovery is automatic
-  const queue = activeModels.length > 0 ? activeModels : [FALLBACK_MODEL];
+  // If every model is in cooldown, probe the primary high-quota model once so recovery is automatic
+  const queue = activeModels.length > 0 ? activeModels : [DEFAULT_MODEL];
   let lastError: unknown = new Error('No AI models available');
 
-  for (const model of queue) {
-    try {
-      const interaction = await ai.interactions.create(
-        {
-          model,
-          system_instruction: params.system_instruction,
-          input: params.input,
-          ...(model === 'gemini-3.5-flash-lite'
-            ? {}
-            : { generation_config: { thinking_level: 'low' as const } }),
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: GEMINI_RESPONSE_SCHEMA,
+  for (let idx = 0; idx < queue.length; idx++) {
+    const model = queue[idx];
+    const hasNextFallback = idx < queue.length - 1;
+    const isPrimary = model === DEFAULT_MODEL;
+    const timeoutMs = isPrimary ? PRIMARY_REQUEST_TIMEOUT_MS : FALLBACK_REQUEST_TIMEOUT_MS;
+    const generationConfig = getGenerationConfigForModel(model);
+    const maxAttempts = isPrimary ? 2 : 1;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const interaction = await ai.interactions.create(
+          {
+            model,
+            system_instruction: params.system_instruction,
+            input: params.input,
+            ...(generationConfig ? { generation_config: generationConfig } : {}),
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: params.schema ?? GEMINI_RESPONSE_SCHEMA,
+            },
+            store: false,
           },
-          store: false,
-        },
-        { maxRetries: 0, timeout: 14000 }
-      );
-      const rawOutput = interaction.output_text?.trim();
-      if (!rawOutput) {
-        throw new Error(`Empty response from ${model}`);
-      }
-      modelCooldownUntil.delete(model);
-      return { rawOutput, modelUsed: model };
-    } catch (err) {
-      lastError = err;
-      const status = (err as { status?: number })?.status;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (status === 429 || /rate limit|quota|resource_exhausted/i.test(msg)) {
-        modelCooldownUntil.set(model, Date.now() + RATE_LIMIT_COOLDOWN_MS);
-        console.warn(`[Veronica AI] ${model} rate-limited (429); cooling down and failing over.`);
-      } else {
-        console.warn(`[Veronica AI] ${model} failed (${msg}); trying next model.`);
+          { maxRetries: 0, timeout: timeoutMs }
+        );
+        const rawOutput = interaction.output_text?.trim();
+        if (!rawOutput) {
+          throw new Error(`Empty response from ${model}`);
+        }
+        modelCooldownUntil.delete(model);
+        return { rawOutput, modelUsed: model };
+      } catch (err) {
+        lastError = err;
+        const status = (err as { status?: number })?.status;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isRateLimit = status === 429 || /rate limit|quota|resource_exhausted/i.test(msg);
+        const isTransient5xx =
+          (typeof status === 'number' && status >= 500) ||
+          /high demand|overloaded|unavailable/i.test(msg);
+        const isTimeout = /timeout|timed out|abort/i.test(msg);
+
+        // One fast retry for brief upstream 503/high-demand spikes on the primary model
+        if (isPrimary && isTransient5xx && !isTimeout && !isRateLimit && attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          continue;
+        }
+
+        const logFailover = hasNextFallback ? console.info : console.warn;
+        if (isRateLimit) {
+          const cooldownMs = isPrimary ? 60_000 : RATE_LIMIT_COOLDOWN_MS;
+          modelCooldownUntil.set(model, Date.now() + cooldownMs);
+          logFailover(`[Veronica AI] ${model} rate-limited (429); cooling down and failing over.`);
+        } else if (isTransient5xx || isTimeout) {
+          if (!isPrimary) {
+            modelCooldownUntil.set(model, Date.now() + TRANSIENT_COOLDOWN_MS);
+          }
+          logFailover(
+            `[Veronica AI] ${model} unavailable (${status ?? 'timeout'}); ${
+              hasNextFallback ? 'trying backup model.' : 'falling back to rules.'
+            }`
+          );
+        } else {
+          logFailover(`[Veronica AI] ${model} failed (${msg}); trying next model.`);
+        }
+        break;
       }
     }
   }
@@ -87,28 +258,174 @@ function getEmailProviderConfig() {
   const smtpUser = (process.env.SMTP_USER || '').trim();
   const smtpPass = (process.env.SMTP_PASS || '').trim();
 
-  if (resendKey && emailFrom) {
+  const resend =
+    resendKey && emailFrom
+      ? {
+          name: 'resend' as const,
+          resendKey,
+          emailFrom,
+        }
+      : null;
+
+  const smtp =
+    smtpHost && smtpUser && smtpPass && emailFrom
+      ? {
+          name: 'smtp' as const,
+          smtpHost,
+          smtpPort: Number.isFinite(smtpPort) ? smtpPort : 587,
+          smtpUser,
+          smtpPass,
+          emailFrom,
+        }
+      : null;
+
+  if (resend) {
     return {
-      configured: true,
+      configured: true as const,
       name: 'resend' as const,
-      resendKey,
-      emailFrom,
+      resendKey: resend.resendKey,
+      emailFrom: resend.emailFrom,
+      resend,
+      smtp,
     };
   }
-  if (smtpHost && smtpUser && smtpPass && emailFrom) {
+  if (smtp) {
     return {
-      configured: true,
+      configured: true as const,
       name: 'smtp' as const,
-      smtpHost,
-      smtpPort: Number.isFinite(smtpPort) ? smtpPort : 587,
-      smtpUser,
-      smtpPass,
-      emailFrom,
+      smtpHost: smtp.smtpHost,
+      smtpPort: smtp.smtpPort,
+      smtpUser: smtp.smtpUser,
+      smtpPass: smtp.smtpPass,
+      emailFrom: smtp.emailFrom,
+      resend: null,
+      smtp,
     };
   }
   return {
-    configured: false,
+    configured: false as const,
     name: 'none' as const,
+    resend: null,
+    smtp: null,
+  };
+}
+
+let resendSandboxCooldownUntil = 0;
+
+async function dispatchServerEmail(params: {
+  to: string;
+  replyTo?: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<
+  | { ok: true; provider: 'resend' | 'smtp'; usedFallback: boolean }
+  | { ok: false; provider: 'resend' | 'smtp' | 'none'; isResendSandboxBlock: boolean; summary: string }
+> {
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured) {
+    return {
+      ok: false,
+      provider: 'none',
+      isResendSandboxBlock: false,
+      summary: 'No server email provider configured.',
+    };
+  }
+
+  let resendSandboxBlocked = false;
+  let lastProvider: 'resend' | 'smtp' = emailCfg.name;
+  let lastSummary = 'Email provider dispatch failed.';
+  const skipResendForCooldown =
+    Boolean(emailCfg.smtp) && Date.now() < resendSandboxCooldownUntil;
+
+  if (emailCfg.resend && !skipResendForCooldown) {
+    lastProvider = 'resend';
+    try {
+      const resendPayload: Record<string, unknown> = {
+        from: emailCfg.resend.emailFrom,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+      };
+      if (params.replyTo) {
+        resendPayload.reply_to = stripHeaderBreaks(params.replyTo);
+      }
+
+      const apiRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${emailCfg.resend.resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(resendPayload),
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (apiRes.ok) {
+        resendSandboxCooldownUntil = 0;
+        return { ok: true, provider: 'resend', usedFallback: false };
+      }
+
+      const rawBody = await apiRes.text().catch(() => '');
+      resendSandboxBlocked =
+        apiRes.status === 403 && /only send testing emails|verify a domain/i.test(rawBody);
+      if (resendSandboxBlocked && emailCfg.smtp) {
+        resendSandboxCooldownUntil = Date.now() + 30 * 60 * 1000;
+      }
+      lastSummary = resendSandboxBlocked
+        ? 'Resend HTTP 403 (testing mode: unverified sender domain).'
+        : `Resend HTTP ${apiRes.status}.`;
+      console.info(
+        `[Veronica email] ${lastSummary}${emailCfg.smtp ? ' Switching to SMTP backup.' : ''}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'network error';
+      lastSummary = `Resend request failed (${redactPii(msg).redactedText.slice(0, 100)}).`;
+      console.info(
+        `[Veronica email] ${lastSummary}${emailCfg.smtp ? ' Trying SMTP fallback.' : ''}`
+      );
+    }
+  }
+
+  if (emailCfg.smtp) {
+    lastProvider = 'smtp';
+    try {
+      const transporter = nodemailer.createTransport({
+        host: emailCfg.smtp.smtpHost,
+        port: emailCfg.smtp.smtpPort,
+        secure: emailCfg.smtp.smtpPort === 465,
+        connectionTimeout: 8_000,
+        greetingTimeout: 8_000,
+        socketTimeout: 10_000,
+        auth: {
+          user: emailCfg.smtp.smtpUser,
+          pass: emailCfg.smtp.smtpPass,
+        },
+      });
+
+      await transporter.sendMail({
+        from: emailCfg.smtp.emailFrom,
+        to: params.to,
+        replyTo: params.replyTo ? stripHeaderBreaks(params.replyTo) : undefined,
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+      });
+
+      return { ok: true, provider: 'smtp', usedFallback: Boolean(emailCfg.resend) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SMTP error';
+      lastSummary = `SMTP dispatch failed (${redactPii(msg).redactedText.slice(0, 100)}).`;
+      console.warn(`[Veronica email] ${lastSummary}`);
+    }
+  }
+
+  return {
+    ok: false,
+    provider: lastProvider,
+    isResendSandboxBlock: resendSandboxBlocked,
+    summary: lastSummary,
   };
 }
 
@@ -334,31 +651,45 @@ function buildAnalysisSystemPrompt(questionLanguage: string): string {
     '4. If the input is too vague to identify the project purpose, set purposeIsClear to false and generate 1-3 purpose-discovery clarification questions with priority "critical_blocker".',
     '5. Dynamically identify Foundational (must-have blockers for that specific domain), Flexible (adaptable/add-on), and Optional requirements. Explain classification_reason concisely.',
     '6. Adapt contextualCompletenessHints from the 6 baseline checks (Pages/Screens, Budget, Deadline, Content Owner, Target Users, Definition of Done) to match the domain (for physical/non-web work, adapt "Pages/Screens" to "Scope / Deliverables & Dimensions" and mark irrelevant web concepts appropriately).',
-    `7. Write every question_text, reason, and 2-4 clickable options in: ${questionLanguage === 'Match Input Language' ? 'the exact same language and script as the user input' : questionLanguage}. Set question_language accordingly.`,
+    `7. Write every question_text, reason, and 2-4 clickable options in: ${questionLanguage === 'Match Input Language' ? 'the exact same language and script as the user input' : questionLanguage}. Set question_language accordingly. Keep EVERY question_text short and sweet (one simple sentence, ideally 6–14 words, zero fluff) that pulls out concrete missing details (scope, budget, deadline, owner, audience, constraints), and make the clickable options crisp 1–4 word choices so users can answer in one tap.`,
     '8. Keep answer_status as "pending" and user_answer as null on newly generated questions.',
     '9. Never include any competition labels or markdown fences; respond strictly in JSON matching the requested schema.',
   ].join('\n');
 }
 
-// Health endpoint (booleans + masked default recipient only — zero secrets exposed)
+// Health endpoint (booleans + model + masked default recipient only — zero secrets exposed)
 intelligenceRouter.get('/health', (_req: Request, res: Response) => {
   const emailCfg = getEmailProviderConfig();
+  const hasGeminiKey = hasRealGeminiKey();
+  const hasResendKey = hasResendKeyConfigured();
+  const hasSmtp = hasSmtpConfigured();
+  const hasFirebaseConfig = hasFirebaseConfigured();
+  const vaultStatus = getPiiVaultStatus();
   const rawDefaultBuilder = (process.env.BUILDER_NOTIFY_EMAIL || '').trim();
   const defaultBuilderEmailMasked = rawDefaultBuilder.includes('@')
     ? maskEmailAddress(rawDefaultBuilder)
     : null;
 
   res.json({
-    aiConfigured: hasRealGeminiKey(),
+    ok: true,
+    model: DEFAULT_MODEL,
+    hasGeminiKey,
+    hasResendKey,
+    hasSmtp,
+    hasFirebaseConfig,
+    piiVaultPersistent: vaultStatus.piiVaultPersistent,
+    vaultMode: vaultStatus.vaultMode,
+    ...getIntegrationsHealthFlags(),
+    // Compatibility fields used by existing UI state
+    aiConfigured: hasGeminiKey,
     emailProviderConfigured: emailCfg.configured,
     emailProviderName: emailCfg.name,
     defaultBuilderEmailMasked,
-    model: DEFAULT_MODEL,
   });
 });
 
 // POST /api/analyze-project
-intelligenceRouter.post('/analyze-project', async (req: Request, res: Response) => {
+intelligenceRouter.post('/analyze-project', aiRouteLimiter, async (req: Request, res: Response) => {
   const parsed = AnalyzeRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid analysis request payload.' });
@@ -406,7 +737,7 @@ intelligenceRouter.post('/analyze-project', async (req: Request, res: Response) 
       engineMode: 'ai',
       engineNotice:
         modelUsed !== DEFAULT_MODEL
-          ? `Served by backup AI model (${modelUsed}) while primary quota resets.`
+          ? `Served by backup AI model (${modelUsed}) while primary model recovers.`
           : null,
       modelUsed,
       redactedText,
@@ -446,7 +777,7 @@ intelligenceRouter.post('/analyze-project', async (req: Request, res: Response) 
 });
 
 // POST /api/reanalyze-answers
-intelligenceRouter.post('/reanalyze-answers', async (req: Request, res: Response) => {
+intelligenceRouter.post('/reanalyze-answers', aiRouteLimiter, async (req: Request, res: Response) => {
   const parsed = ReanalyzeRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid re-analysis request payload.' });
@@ -497,10 +828,11 @@ intelligenceRouter.post('/reanalyze-answers', async (req: Request, res: Response
 
     res.json({
       ...base,
+      engineNotice: 'Rule-based fallback active. All your saved answers are kept — click Retry when AI is ready.',
       projectType,
       projectDomain,
       requirements: reconciledReqs,
-      questions: questions.filter((q) => q.answer_status !== 'answered'),
+      questions,
       readinessScore: boosted,
       aiRecommendedStatus: gate.zone,
       blockingFoundationalIds: gate.blockingFoundationalIds,
@@ -568,7 +900,7 @@ RE-ANALYSIS RULES:
       engineMode: 'ai',
       engineNotice:
         modelUsed !== DEFAULT_MODEL
-          ? `Served by backup AI model (${modelUsed}) while primary quota resets.`
+          ? `Served by backup AI model (${modelUsed}) while primary model recovers.`
           : null,
       modelUsed,
       redactedText,
@@ -594,25 +926,336 @@ RE-ANALYSIS RULES:
     } satisfies ProjectIntelligenceResult);
   } catch (err) {
     console.warn('[Veronica AI reanalyze fallback]:', err instanceof Error ? err.message : err);
+    const reconciledReqs: DynamicRequirement[] = requirements.map((reqItem) => {
+      const answered = answeredQuestions.find((q) => q.related_requirement_id === reqItem.id);
+      if (answered && answered.user_answer) {
+        return {
+          ...reqItem,
+          status: 'confirmed',
+          approval_status: 'approved',
+          description: reqItem.description.includes(answered.user_answer)
+            ? reqItem.description
+            : `${reqItem.description} (Confirmed: ${answered.user_answer})`.slice(0, 400),
+        };
+      }
+      const undecided = skippedOrUndecided.find(
+        (q) => q.related_requirement_id === reqItem.id && q.answer_status === 'undecided'
+      );
+      if (undecided) {
+        return {
+          ...reqItem,
+          status: reqItem.status === 'confirmed' ? 'unclear' : reqItem.status,
+          approval_status: 'undecided',
+        };
+      }
+      return reqItem;
+    });
     const base = buildFallbackIntelligence(
       redactedText,
       questionLanguage,
-      'Re-analysis fell back to local rule-based evaluation.'
+      'AI check could not finish right now. All your saved answers were kept — click Retry to try AI again.'
     );
-    const boosted = Math.min(98, base.readinessScore + answeredQuestions.length * 8);
-    const gate = evaluateHardBlockerGate(requirements, boosted);
+    const boosted = Math.min(98, base.readinessScore + answeredQuestions.length * 9);
+    const gate = evaluateHardBlockerGate(reconciledReqs, boosted);
     res.json({
       ...base,
       projectType,
       projectDomain,
-      requirements,
-      questions: questions.filter((q) => q.answer_status !== 'answered'),
+      requirements: reconciledReqs,
+      questions,
       readinessScore: boosted,
       aiRecommendedStatus: gate.zone,
       blockingFoundationalIds: gate.blockingFoundationalIds,
+      readinessReasoning:
+        gate.blockingFoundationalNames.length > 0
+          ? `Blocked from READY by unresolved Foundational item(s): ${gate.blockingFoundationalNames.slice(0, 3).join(', ')}.`
+          : 'All active Foundational requirements confirmed.',
     });
   }
 });
+
+// --- Server-Side AI Scope-Creep Tripwire (POST /api/tripwire/analyze & POST /tripwire/analyze) ---
+
+const TripwireRiskEnum = z.enum(['Low', 'Medium', 'High', 'Critical']);
+const TripwireCategoryEnum = z.enum(['New Scope', 'Clarification', 'Contradiction']);
+
+const TripwireRequestSchema = z.object({
+  followUpText: z.string().min(1).max(12000),
+  originalAnalyzedText: z.string().max(20000).default(''),
+  detectedLanguage: z.string().max(80).default('English'),
+  piiRedactionEnabled: z.boolean().default(true),
+  brief: z.object({
+    projectTitle: z.string().max(200).default('Project Brief'),
+    includedFeatures: z.string().max(4000).default('To be confirmed'),
+    technicalConstraints: z.string().max(2000).default('To be confirmed'),
+    timelineDeadline: z.string().max(400).default('To be confirmed'),
+    budget: z.string().max(400).default('To be confirmed'),
+  }),
+});
+
+const TripwireLlmSchema = z.object({
+  detectedLanguage: z.string().min(1).max(80),
+  matches: z
+    .array(
+      z.object({
+        category: TripwireCategoryEnum,
+        clause: z.string().min(1).max(300),
+        reason: z.string().min(1).max(350),
+        impactNote: z.string().min(1).max(300),
+        scheduleRisk: TripwireRiskEnum,
+        costRisk: TripwireRiskEnum,
+        scopeRisk: TripwireRiskEnum,
+        suggestedEarsStatement: z.string().nullable().optional().transform((v) => v ?? null),
+      })
+    )
+    .max(15),
+  headline: z.string().min(1).max(260),
+  emailReply: z.string().min(1).max(3000),
+  whatsappReply: z.string().min(1).max(2000),
+});
+
+const TRIPWIRE_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    detectedLanguage: { type: 'string' },
+    matches: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          category: { type: 'string', enum: ['New Scope', 'Clarification', 'Contradiction'] },
+          clause: { type: 'string' },
+          reason: { type: 'string' },
+          impactNote: { type: 'string' },
+          scheduleRisk: { type: 'string', enum: ['Low', 'Medium', 'High', 'Critical'] },
+          costRisk: { type: 'string', enum: ['Low', 'Medium', 'High', 'Critical'] },
+          scopeRisk: { type: 'string', enum: ['Low', 'Medium', 'High', 'Critical'] },
+          suggestedEarsStatement: { type: 'string', nullable: true },
+        },
+        required: [
+          'category',
+          'clause',
+          'reason',
+          'impactNote',
+          'scheduleRisk',
+          'costRisk',
+          'scopeRisk',
+        ],
+      },
+    },
+    headline: { type: 'string' },
+    emailReply: { type: 'string' },
+    whatsappReply: { type: 'string' },
+  },
+  required: ['detectedLanguage', 'matches', 'headline', 'emailReply', 'whatsappReply'],
+};
+
+const RISK_RANK: Record<RiskLevel, number> = {
+  Low: 0,
+  Medium: 1,
+  High: 2,
+  Critical: 3,
+};
+
+function higherRisk(a: RiskLevel, b: RiskLevel): RiskLevel {
+  return RISK_RANK[a] >= RISK_RANK[b] ? a : b;
+}
+
+function buildFallbackBriefFields(input: z.infer<typeof TripwireRequestSchema>['brief']): EditableBriefFields {
+  return {
+    projectTitle: input.projectTitle,
+    languageDomain: 'Project Scope',
+    coreGoal: 'To be confirmed',
+    targetUsers: 'To be confirmed',
+    includedFeatures: input.includedFeatures,
+    outOfScope: 'To be confirmed',
+    contentOwner: 'To be confirmed',
+    technicalConstraints: input.technicalConstraints,
+    timelineDeadline: input.timelineDeadline,
+    budget: input.budget,
+    definitionOfDone: 'To be confirmed',
+  };
+}
+
+function formatFallbackTripwireResponse(
+  redactedText: string,
+  brief: z.infer<typeof TripwireRequestSchema>['brief'],
+  originalAnalyzedText: string,
+  detectedLanguage: string,
+  notice: string
+) {
+  const local: TripwireResult = analyzeFollowUpMessage(
+    redactedText,
+    buildFallbackBriefFields(brief),
+    originalAnalyzedText
+  );
+  return {
+    ...local,
+    engineMode: 'fallback' as const,
+    engineNotice: notice,
+    modelUsed: null,
+    detectedLanguage,
+  };
+}
+
+export async function handleTripwireAnalyze(req: Request, res: Response): Promise<void> {
+  const parsed = TripwireRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid scope-creep check payload.' });
+    return;
+  }
+
+  const { followUpText, originalAnalyzedText, detectedLanguage, piiRedactionEnabled, brief } =
+    parsed.data;
+  const redactedText = piiRedactionEnabled
+    ? redactPii(followUpText).redactedText
+    : followUpText.trim();
+
+  if (!hasRealGeminiKey()) {
+    res.json(
+      formatFallbackTripwireResponse(
+        redactedText,
+        brief,
+        originalAnalyzedText,
+        detectedLanguage,
+        'No server GEMINI_API_KEY configured — using local rule-based tripwire.'
+      )
+    );
+    return;
+  }
+
+  const systemInstruction = [
+    'You are Veronica Scope-Creep Tripwire, an evidence-locked change-control analyst.',
+    'Compare the redacted client follow-up message against the active project brief baseline (included features, technical constraints, timeline/deadline, budget).',
+    'STRICT RULES:',
+    '1. Classify each distinct clause strictly as "New Scope" (unstated addition outside active scope), "Clarification" (detail refining an item in the current brief), or "Contradiction" (conflicts with the current requested timeline, budget, mobile support, or removed/changed feature — always flag phrases like "skip the mobile version").',
+    '2. Every "clause" MUST be an exact verbatim substring copied from the provided redacted follow-up message (preserve original language/script). Never invent or paraphrase clauses.',
+    '3. Set scheduleRisk, costRisk, and scopeRisk honestly ("Low", "Medium", "High", or "Critical").',
+    '4. For "New Scope" clauses, provide a concise EARS statement in suggestedEarsStatement (e.g., "WHEN ..., the system SHALL ..."). Otherwise set suggestedEarsStatement to null.',
+    `5. Write emailReply and whatsappReply politely in the client's follow-up message language (defaulting to ${detectedLanguage} if mixed/unclear). Say "current requested scope" / "current brief" (NEVER "agreed scope" unless explicitly signed off). Clearly distinguish included clarifications from add-on quotes or conflicts.`,
+    '6. Respond strictly in JSON matching the requested schema.',
+  ].join('\n');
+
+  const promptInput = JSON.stringify({
+    activeBrief: brief,
+    originalAnalyzedText: originalAnalyzedText.slice(0, 4000),
+    redactedFollowUpMessage: redactedText,
+  });
+
+  try {
+    const { rawOutput, modelUsed } = await runGeminiInteractionWithFailover({
+      system_instruction: systemInstruction,
+      input: `Analyze this client follow-up message for scope creep:\n\n${promptInput}`,
+      schema: TRIPWIRE_RESPONSE_SCHEMA,
+    });
+
+    const validated = TripwireLlmSchema.safeParse(JSON.parse(rawOutput));
+    if (!validated.success) {
+      throw new Error('Tripwire model output failed schema validation');
+    }
+
+    const data = validated.data;
+    const verifiedMatches: TripwireMatch[] = [];
+    const usedRanges: Array<{ start: number; end: number }> = [];
+
+    for (let i = 0; i < data.matches.length; i++) {
+      const m = data.matches[i];
+      const verified = verifyEvidenceOffset(redactedText, m.clause);
+      if (!verified) continue; // Zero hallucinated offsets allowed
+      const overlaps = usedRanges.some(
+        (r) => verified.char_start < r.end && verified.char_end > r.start
+      );
+      if (overlaps) continue;
+      usedRanges.push({ start: verified.char_start, end: verified.char_end });
+
+      verifiedMatches.push({
+        id: `tw-ai-${i}-${verified.char_start}`,
+        clauseKey: `ai:${m.category.toLowerCase()}:${verified.evidence_quote.toLowerCase()}`,
+        category: m.category as TripwireCategory,
+        clause: verified.evidence_quote,
+        char_start: verified.char_start,
+        char_end: verified.char_end,
+        reason: m.reason,
+        impactNote: m.impactNote,
+        scheduleRisk: m.scheduleRisk,
+        costRisk: m.costRisk,
+        scopeRisk: m.scopeRisk,
+        suggestedEarsStatement:
+          m.category === 'New Scope' && m.suggestedEarsStatement
+            ? m.suggestedEarsStatement
+            : undefined,
+      });
+    }
+
+    // Merge deterministic rule-based matches so explicit changes (e.g. "skip the mobile version")
+    // are never missed even if the AI model omits them.
+    const deterministic = analyzeFollowUpMessage(
+      redactedText,
+      buildFallbackBriefFields(brief),
+      originalAnalyzedText
+    );
+    for (const detMatch of deterministic.matches) {
+      const overlaps = usedRanges.some(
+        (r) => detMatch.char_start < r.end && detMatch.char_end > r.start
+      );
+      if (overlaps) continue;
+      usedRanges.push({ start: detMatch.char_start, end: detMatch.char_end });
+      verifiedMatches.push(detMatch);
+    }
+
+    verifiedMatches.sort((a, b) => a.char_start - b.char_start);
+
+    const counts = {
+      newScope: verifiedMatches.filter((m) => m.category === 'New Scope').length,
+      clarification: verifiedMatches.filter((m) => m.category === 'Clarification').length,
+      contradiction: verifiedMatches.filter((m) => m.category === 'Contradiction').length,
+    };
+
+    let schedule: RiskLevel = 'Low';
+    let cost: RiskLevel = 'Low';
+    let scope: RiskLevel = 'Low';
+    for (const m of verifiedMatches) {
+      schedule = higherRisk(schedule, m.scheduleRisk);
+      cost = higherRisk(cost, m.costRisk);
+      scope = higherRisk(scope, m.scopeRisk);
+    }
+
+    res.json({
+      engineMode: 'ai' as const,
+      engineNotice:
+        modelUsed !== DEFAULT_MODEL
+          ? `Served by backup AI model (${modelUsed}) while primary model recovers.`
+          : null,
+      modelUsed,
+      detectedLanguage: data.detectedLanguage,
+      inputText: redactedText,
+      matches: verifiedMatches,
+      counts,
+      impact: {
+        schedule,
+        cost,
+        scope,
+        overall: higherRisk(higherRisk(schedule, cost), scope),
+        headline: data.headline,
+      },
+      emailReply: data.emailReply,
+      whatsappReply: data.whatsappReply,
+    });
+  } catch (err) {
+    console.warn('[Veronica AI tripwire fallback]:', err instanceof Error ? err.message : err);
+    res.json(
+      formatFallbackTripwireResponse(
+        redactedText,
+        brief,
+        originalAnalyzedText,
+        detectedLanguage,
+        'AI tripwire fell back to rule-based analysis — retry shortly.'
+      )
+    );
+  }
+}
+
+intelligenceRouter.post('/tripwire/analyze', aiRouteLimiter, handleTripwireAnalyze);
 
 // Safe HTML escaper for generated email templates
 function escapeHtml(value: string): string {
@@ -906,7 +1549,8 @@ intelligenceRouter.post('/send-to-builder', async (req: Request, res: Response) 
   const safeRecipient = emailCheck.success ? stripHeaderBreaks(recipient) : '';
   const maskedRecipient = safeRecipient ? maskEmailAddress(safeRecipient) : 'not-set';
   const { html, text } = buildEmailBodies(data);
-  const mailtoUrl = `mailto:${encodeURIComponent(safeRecipient)}?subject=${encodeURIComponent(
+  const mailtoRecipient = data.useServerDefaultRecipient ? '' : safeRecipient;
+  const mailtoUrl = `mailto:${encodeURIComponent(mailtoRecipient)}?subject=${encodeURIComponent(
     safeSubject
   )}&body=${encodeURIComponent(text.slice(0, 1800))}`;
   const timestampIso = new Date().toISOString();
@@ -960,90 +1604,188 @@ intelligenceRouter.post('/send-to-builder', async (req: Request, res: Response) 
     return;
   }
 
-  try {
-    if (emailCfg.name === 'resend') {
-      const resendPayload: Record<string, unknown> = {
-        from: emailCfg.emailFrom,
-        to: [safeRecipient],
-        subject: safeSubject,
-        html,
-        text,
-      };
-      if (data.replyToEmail) {
-        resendPayload.reply_to = stripHeaderBreaks(data.replyToEmail);
-      }
+  const dispatch = await dispatchServerEmail({
+    to: safeRecipient,
+    replyTo: data.replyToEmail ? stripHeaderBreaks(data.replyToEmail) : undefined,
+    subject: safeSubject,
+    html,
+    text,
+  });
 
-      const apiRes = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${emailCfg.resendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(resendPayload),
-      });
-
-      if (!apiRes.ok) {
-        const bodyText = await apiRes.text().catch(() => '');
-        throw new Error(`Resend HTTP ${apiRes.status}: ${bodyText.slice(0, 120)}`);
-      }
-
-      res.json({
-        status: 'sent',
-        provider: 'resend',
-        maskedRecipient,
-        subject: safeSubject,
-        html,
-        text,
-        mailtoUrl,
-        message: `Delivered via Resend to ${maskedRecipient}.`,
-        timestampIso,
-      });
-      return;
-    }
-
-    // SMTP fallback via Nodemailer
-    const transporter = nodemailer.createTransport({
-      host: emailCfg.smtpHost,
-      port: emailCfg.smtpPort,
-      secure: emailCfg.smtpPort === 465,
-      auth: {
-        user: emailCfg.smtpUser,
-        pass: emailCfg.smtpPass,
-      },
-    });
-
-    await transporter.sendMail({
-      from: emailCfg.emailFrom,
-      to: safeRecipient,
-      replyTo: data.replyToEmail ? stripHeaderBreaks(data.replyToEmail) : undefined,
-      subject: safeSubject,
-      html,
-      text,
-    });
-
+  if (dispatch.ok) {
     res.json({
       status: 'sent',
-      provider: 'smtp',
+      provider: dispatch.provider,
       maskedRecipient,
       subject: safeSubject,
       html,
       text,
       mailtoUrl,
-      message: `Delivered via SMTP to ${maskedRecipient}.`,
+      message: dispatch.usedFallback
+        ? `Delivered via SMTP backup to ${maskedRecipient}.`
+        : `Delivered via ${dispatch.provider === 'resend' ? 'Resend' : 'SMTP'} to ${maskedRecipient}.`,
       timestampIso,
     });
-  } catch (err) {
-    console.warn('[Veronica email error]:', err instanceof Error ? err.message : err);
+    return;
+  }
+
+  res.json({
+    status: 'failed',
+    provider: dispatch.provider,
+    maskedRecipient,
+    subject: safeSubject,
+    html,
+    text,
+    mailtoUrl,
+    message: dispatch.isResendSandboxBlock
+      ? 'Resend is in testing mode (unverified sender domain), so it only allows sending to the Resend account owner. Verify a domain in Resend or use Open in Email App / Copy Email Body.'
+      : 'Email provider dispatch failed. You can still use Open in Email App or Copy Email Body.',
+    timestampIso,
+  });
+});
+
+// ---------- Guided Helpline Escalation (POST /api/helpline/escalate & /helpline/escalate) ----------
+const HelplineEscalateSchema = z.object({
+  category: z.enum([
+    'Blocked Requirements',
+    'Ambiguity / Scope Conflict',
+    'Client Sign-Off Issue',
+    'Privacy / PII Question',
+    'Technical Error',
+  ]),
+  summary: z.string().min(8).max(1500),
+  replyToEmail: z.string().email().max(254).optional().or(z.literal('')),
+  currentView: z.string().max(64).optional(),
+  briefTitle: z.string().max(160).optional(),
+  readinessScore: z.number().min(0).max(100).optional(),
+});
+
+function generateTicketId(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  for (let i = 0; i < bytes.length; i += 1) {
+    suffix += chars[bytes[i] % chars.length];
+  }
+  return `HV-${suffix}`;
+}
+
+export async function handleHelplineEscalate(req: Request, res: Response): Promise<void> {
+  const parsed = HelplineEscalateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please choose a category and describe the blocker (at least 8 characters).' });
+    return;
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rl = checkEmailRateLimit(clientIp);
+  if (!rl.allowed) {
+    res.status(429).json({
+      error: `Please wait ${rl.retryAfterSec ?? 10}s before submitting another escalation.`,
+    });
+    return;
+  }
+
+  const data = parsed.data;
+  const ticketId = generateTicketId();
+  const timestampIso = new Date().toISOString();
+  const redactedSummary = redactPii(data.summary.trim()).redactedText;
+  const safeBriefTitle = data.briefTitle
+    ? redactPii(stripHeaderBreaks(data.briefTitle.trim())).redactedText.slice(0, 120)
+    : 'Untitled Workspace Brief';
+  const safeReplyTo = data.replyToEmail ? stripHeaderBreaks(data.replyToEmail.trim()) : '';
+  const maskedReplyEmail = safeReplyTo ? maskEmailAddress(safeReplyTo) : null;
+
+  const defaultRecipient = (process.env.BUILDER_NOTIFY_EMAIL || '').trim();
+  const emailCheck = z.string().email().safeParse(defaultRecipient);
+  const safeRecipient = emailCheck.success ? stripHeaderBreaks(defaultRecipient) : '';
+  const maskedRecipient = safeRecipient ? maskEmailAddress(safeRecipient) : 'not-set';
+
+  const subject = stripHeaderBreaks(`[Veronica Helpline ${ticketId}] ${data.category}`);
+  const plainText = [
+    `Veronica Guided Helpline Escalation`,
+    `Ticket ID: ${ticketId}`,
+    `Category: ${data.category}`,
+    `Brief: ${safeBriefTitle}`,
+    typeof data.readinessScore === 'number' ? `Readiness: ${Math.round(data.readinessScore)}/100` : '',
+    data.currentView ? `View: ${data.currentView}` : '',
+    maskedReplyEmail ? `Reply-To (masked): ${maskedReplyEmail}` : '',
+    `Timestamp: ${timestampIso}`,
+    '',
+    'Summary (PII-Redacted):',
+    redactedSummary,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const html = `
+    <div style="font-family:Inter,Arial,sans-serif;background:#060D1F;color:#F1F5F9;padding:24px;border-radius:12px;">
+      <h2 style="margin:0 0 8px;color:#38BDF8;font-size:18px;">Veronica Helpline Escalation · ${escapeHtml(ticketId)}</h2>
+      <p style="margin:0 0 16px;color:#94A3B8;font-size:13px;">Category: <strong style="color:#F1F5F9;">${escapeHtml(data.category)}</strong> · Brief: ${escapeHtml(safeBriefTitle)}</p>
+      <div style="background:#0F1D3D;border:1px solid #1E3A5F;border-radius:8px;padding:14px;font-size:13px;line-height:1.6;white-space:pre-wrap;">${escapeHtml(redactedSummary)}</div>
+      <p style="margin:14px 0 0;font-size:12px;color:#94A3B8;">Readiness: ${typeof data.readinessScore === 'number' ? `${Math.round(data.readinessScore)}/100` : 'N/A'} · Logged: ${escapeHtml(timestampIso)}</p>
+    </div>
+  `;
+
+  // Do not expose server default recipient address inside unauthenticated client mailto links
+  const mailtoUrl = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(plainText)}`;
+
+  const emailCfg = getEmailProviderConfig();
+  if (!emailCfg.configured || !safeRecipient) {
     res.json({
-      status: 'failed',
+      ticketId,
+      status: 'preview_only',
       provider: emailCfg.name,
       maskedRecipient,
-      subject: safeSubject,
-      html,
-      text,
       mailtoUrl,
-      message: 'Email provider dispatch failed. You can still use Open in Email App or Copy Email Body.',
+      redactedSummary,
+      maskedReplyEmail,
+      message:
+        'Ticket logged locally. Configure RESEND_API_KEY / SMTP and BUILDER_NOTIFY_EMAIL to dispatch emails automatically.',
       timestampIso,
     });
+    return;
   }
-});
+
+  const dispatch = await dispatchServerEmail({
+    to: safeRecipient,
+    replyTo: safeReplyTo || undefined,
+    subject,
+    html,
+    text: plainText,
+  });
+
+  if (dispatch.ok) {
+    res.json({
+      ticketId,
+      status: 'sent',
+      provider: dispatch.provider,
+      maskedRecipient,
+      mailtoUrl,
+      redactedSummary,
+      maskedReplyEmail,
+      message: dispatch.usedFallback
+        ? `Escalation ${ticketId} dispatched via SMTP backup to ${maskedRecipient}.`
+        : `Escalation ${ticketId} dispatched via ${dispatch.provider === 'resend' ? 'Resend' : 'SMTP'} to ${maskedRecipient}.`,
+      timestampIso,
+    });
+    return;
+  }
+
+  res.json({
+    ticketId,
+    status: 'failed',
+    provider: dispatch.provider,
+    maskedRecipient,
+    mailtoUrl,
+    redactedSummary,
+    maskedReplyEmail,
+    message: dispatch.isResendSandboxBlock
+      ? 'Resend is in testing mode (unverified sender domain). Ticket is still saved with a mailto fallback.'
+      : 'Email dispatch failed — ticket is still saved with a mailto fallback.',
+    timestampIso,
+  });
+}
+
+intelligenceRouter.post('/helpline/escalate', helplineRouteLimiter, handleHelplineEscalate);

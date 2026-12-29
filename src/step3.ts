@@ -176,7 +176,17 @@ export function isUnresolvedValue(value: string): boolean {
     normalized.length === 0 ||
     normalized === 'to be confirmed' ||
     normalized === 'tbc' ||
-    normalized === 'tbd'
+    normalized === 'tbd' ||
+    normalized === 'tba' ||
+    normalized === 'undecided' ||
+    normalized === 'not decided' ||
+    normalized === 'not sure' ||
+    normalized === 'unsure' ||
+    normalized.startsWith('undecided ') ||
+    normalized.startsWith('undecided—') ||
+    normalized.startsWith('undecided-') ||
+    normalized.includes('to be confirmed') ||
+    normalized.includes('decide later')
   );
 }
 
@@ -358,14 +368,28 @@ export function applyBriefEditsToReadiness(
     breakdown.reduce((sum, i) => sum + i.score, 0)
   );
 
+  const blockingKeys: EditableBriefKey[] = [
+    'budget',
+    'timelineDeadline',
+    'coreGoal',
+    'includedFeatures',
+    'targetUsers',
+  ];
+  const unresolvedBlockers = blockingKeys.filter((k) =>
+    isUnresolvedValue(liveFields[k])
+  );
+
   let zone: ReadinessResult['zone'] = 'BLOCKED';
   let gateLabel = 'BLOCKED — Targeted Clarification Required';
-  if (total >= 80) {
+  if (total >= 80 && unresolvedBlockers.length === 0) {
     zone = 'READY';
     gateLabel = 'READY — Builder-Ready Spec Unlocked';
   } else if (total >= 60) {
     zone = 'CAUTION';
-    gateLabel = 'CAUTION — Explicit Assumptions Flagged';
+    gateLabel =
+      total >= 80 && unresolvedBlockers.length > 0
+        ? `CAUTION — Blocked from READY (${unresolvedBlockers.length} core item${unresolvedBlockers.length === 1 ? '' : 's'} undecided)`
+        : 'CAUTION — Explicit Assumptions Flagged';
   }
 
   return {
@@ -397,7 +421,7 @@ export function buildFullBriefMarkdown(params: {
   const lines: string[] = [
     `# ${briefFields.projectTitle}`,
     '',
-    `> Verified by **Veronica — Evidence-Locked Requirements Verifier** · Team Six Spartans · CodeWarriors India 2026`,
+    `> Verified by **Veronica — Evidence-Locked Requirements Verifier** · Team Six Spartans`,
     `> **Readiness Gate:** ${analysis.readiness.total}/100 (${analysis.readiness.gateLabel})`,
     `> **Draft Status:** ${
       editCount > 0
@@ -475,7 +499,7 @@ export function buildFullBriefMarkdown(params: {
     ),
     '',
     '---',
-    'Veronica — Evidence-Locked Requirements Verifier | Team Six Spartans | CodeWarriors India 2026 | Clarify. Align. Build.',
+    'Veronica — Evidence-Locked Requirements Verifier | Team Six Spartans | Clarify. Align. Build.',
   ];
 
   return lines.join('\n');

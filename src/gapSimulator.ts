@@ -1,6 +1,12 @@
-import type { ProjectDomain } from './types';
+import type { AnalysisResult, ProjectDomain } from './types';
 
 export type SimulatorTimelineKey = '48h' | '2w' | '2m';
+
+export interface BriefFeatureEvaluation {
+  feature: string;
+  included: boolean;
+  note: string;
+}
 
 export interface TimelineReality {
   key: SimulatorTimelineKey;
@@ -12,7 +18,12 @@ export interface TimelineReality {
   effortMultiplier: string;
   hiddenRisks: string;
   revisionAllowance: string;
-  getAlignmentClause: (domain: ProjectDomain, urgencyPhrase: string) => string;
+  optionalExtrasNote: string;
+  getAlignmentClause: (
+    domain: ProjectDomain,
+    urgencyPhrase: string,
+    briefFeatures?: string[]
+  ) => string;
   clientExpectation: {
     deliverableScope: string;
     effortMultiplier: string;
@@ -27,102 +38,229 @@ export const MANUAL_URGENCY_OPTIONS = [
   'quickly',
   'urgent',
   'jaldi',
+  'lavkar',
+  'लवकर',
+  'तातडीने',
+  'जल्दी',
+  'तुरंत',
   'fast',
   'immediately',
 ] as const;
 
-const URGENCY_REGEX = /\b(ASAP|quickly|urgent|jaldi|fast|immediately)\b/gi;
+const URGENCY_REGEX =
+  /(?:^|[^\p{L}\p{N}])(ASAP|quickly|urgent|urgently|jaldi|lavkar|लवकर|तातडीने|त्वरित|लगेच|जल्दी|तुरंत|fast|immediately)(?=$|[^\p{L}\p{N}])/giu;
 
 export function detectUrgencyPhrases(text: string): string[] {
   const seen = new Set<string>();
   const matches: string[] = [];
   for (const m of text.matchAll(URGENCY_REGEX)) {
-    const lower = m[0].toLowerCase();
+    const token = m[1];
+    const lower = token.toLowerCase();
     if (!seen.has(lower)) {
       seen.add(lower);
-      matches.push(m[0]);
+      matches.push(token);
     }
   }
   return matches;
+}
+
+/**
+ * Extracts ONLY features explicitly stated in the client's brief or edited Included Features field.
+ * Never invents unrequested backend/admin/ML features.
+ */
+export function extractClientBriefFeatures(
+  analysis: AnalysisResult,
+  includedFeaturesField?: string
+): string[] {
+  const seen = new Set<string>();
+  const items: string[] = [];
+
+  const addUnique = (raw: string) => {
+    const cleaned = raw.trim().replace(/^[•\-*\d.)\s]+/, '').trim();
+    if (cleaned.length < 3) return;
+    const lower = cleaned.toLowerCase();
+    if (lower === 'to be confirmed' || lower === 'tbd' || lower === 'tbc') return;
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    items.push(cleaned);
+  };
+
+  for (const req of analysis.stage3Requirements.explicit) {
+    if (req.category === 'asset') continue;
+    addUnique(req.evidence);
+  }
+
+  if (includedFeaturesField && !/to be confirmed/i.test(includedFeaturesField)) {
+    for (const part of includedFeaturesField.split(/[;\n,]+/)) {
+      addUnique(part);
+    }
+  }
+
+  return items;
+}
+
+/**
+ * Evaluates whether each feature explicitly requested in the client's brief fits
+ * inside the chosen timeline window or should move to a later phase.
+ */
+export function evaluateFeaturesForTimeline(
+  features: string[],
+  timelineKey: SimulatorTimelineKey
+): BriefFeatureEvaluation[] {
+  const COMPLEX_PATTERN =
+    /\b(payment|razorpay|stripe|upi|login|auth|admin|dashboard|inventory|billing|invoice|booking|calendar|multi-?user|tracking|delivery|chat|sms|whatsapp\s*api|android\s*app|ios\s*app|mobile\s*app)\b|ऑनलाइन\s*पेमेंट|पेमेंट|डिलीवरी|बुकिंग|लॉगिन|डॅशबोर्ड|डैशबोर्ड/iu;
+  const MEDIUM_PATTERN = /\b(gallery|form|contact|maps?|menu|catalog|reviews?|search|filter|pages?|screens?)\b|गॅलरी|गैलरी|मेन्यू|संपर्क/iu;
+
+  return features.map((feature, index) => {
+    const isComplex = COMPLEX_PATTERN.test(feature);
+    const isMedium = MEDIUM_PATTERN.test(feature);
+
+    if (timelineKey === '48h') {
+      if (isComplex) {
+        return {
+          feature,
+          included: false,
+          note: 'Moved to later phase — too complex to test safely in 48 hours.',
+        };
+      }
+      if (index < 2) {
+        return {
+          feature,
+          included: true,
+          note: 'Included in the 48-hour core release.',
+        };
+      }
+      return {
+        feature,
+        included: false,
+        note: 'Moved to later phase to keep the 48-hour launch on time.',
+      };
+    }
+
+    if (timelineKey === '2w') {
+      if (isComplex && index >= 2) {
+        return {
+          feature,
+          included: false,
+          note: 'Moved to later phase unless narrowed to a simple flow or given extra time.',
+        };
+      }
+      return {
+        feature,
+        included: true,
+        note: isMedium
+          ? 'Included in the 2-week release with cross-device QA.'
+          : 'Included in the 2-week core build.',
+      };
+    }
+
+    // 2m
+    return {
+      feature,
+      included: true,
+      note: 'Included in the 2-month schedule with full testing and review.',
+    };
+  });
 }
 
 export const TIMELINE_REALITIES: Record<SimulatorTimelineKey, TimelineReality> = {
   '48h': {
     key: '48h',
     label: '48 Hours',
-    briefDeadlineValue: '48 hours (1-page static MVP)',
+    briefDeadlineValue: '48 hours (focused core MVP)',
     outOfScopeAddition:
-      '48-hour cap excludes custom backend, database, multi-page flows, login/auth, payment integration, and copywriting.',
-    subtitle: '1-page static MVP · template UI · single CTA · 1 revision',
+      '48-hour cap moves secondary requested items to a later phase. Extras not in the brief are optional and separately scoped.',
+    subtitle: 'Core brief items only · 1 revision · secondary items later',
     deliverableScope:
-      '1-page static MVP using a clean template UI, single core call-to-action, and mobile-safe layout with client-provided copy.',
+      'Focused first version covering only the highest-priority items explicitly stated in your brief, using a clean mobile-ready layout.',
     effortMultiplier: '1.0× focused sprint (rush window)',
     hiddenRisks:
-      'Zero buffer for late content/assets, copy rewrites, or custom third-party integrations; QA limited to primary viewports.',
+      'No buffer for late client assets, copy changes, or unapproved extras; QA focuses on primary screens only.',
     revisionAllowance: '1 consolidated revision pass',
-    getAlignmentClause: (domain, urgencyPhrase) =>
-      `To honor "${urgencyPhrase}" for this ${domain} request, the 48-hour release covers a single-page static MVP with 1 revision pass; additional screens, backend logic, and custom integrations move to a follow-up update.`,
+    optionalExtrasNote:
+      'Optional (only if you request later): extra pages, integrations, analytics, or automation.',
+    getAlignmentClause: (domain, urgencyPhrase, briefFeatures = []) => {
+      const list =
+        briefFeatures.length > 0
+          ? briefFeatures.slice(0, 2).join(', ')
+          : 'the top priority items from your brief';
+      return `To honor "${urgencyPhrase}" for this ${domain} request, the 48-hour release covers ${list} with 1 revision pass. Remaining items move to a follow-up phase.`;
+    },
     clientExpectation: {
       deliverableScope:
-        'Full custom multi-section product launched immediately with polished assets and all implied workflows.',
+        'Expects every requested item finished and tested inside 48 hours without trimming scope.',
       effortMultiplier: '3.5×–5× compressed workload',
       hiddenRisks:
-        'Scope overflow, rushed accessibility/QA gaps, missing client assets stalling launch, and burnout rework.',
-      revisionAllowance: 'Open-ended "quick tweaks" expected',
+        'Missing assets stall launch immediately and rushed checks increase post-launch fixes.',
+      revisionAllowance: 'Open-ended "quick tweaks" expected within 48 hours',
       alignmentNote:
-        'Without a written MVP cap, "48 hours" sets conflicting quality and feature expectations.',
+        'Without locking which requested items ship first, a 48-hour launch creates conflicting expectations.',
     },
   },
   '2w': {
     key: '2w',
     label: '2 Weeks',
-    briefDeadlineValue: '2 weeks (multi-page responsive build)',
+    briefDeadlineValue: '2 weeks (core requested scope)',
     outOfScopeAddition:
-      '2-week cap excludes persistent backend database, user authentication, admin dashboard, and native app store publishing.',
-    subtitle: 'Multi-page responsive build · custom UI · core workflows · 2 revisions',
+      '2-week schedule covers the requested brief items listed as Included. Any unrequested extras remain optional add-ons.',
+    subtitle: 'Most requested items · responsive QA · 2 revisions',
     deliverableScope:
-      'Multi-page responsive build with custom UI polish, core client-facing workflows, embedded maps/forms, and cross-device QA.',
+      'Responsive build covering the included items from your brief with structured feedback and cross-device testing.',
     effortMultiplier: '1.0× standard sprint cadence',
     hiddenRisks:
-      'Delayed brand assets or stakeholder feedback beyond 24 hours shifts launch day proportionally; external API approvals add lead time.',
+      'Late feedback or delayed content beyond 24 hours shifts the 2-week target day-for-day.',
     revisionAllowance: '2 structured revision passes',
-    getAlignmentClause: (domain, urgencyPhrase) =>
-      `To replace "${urgencyPhrase}" with a firm ${domain} schedule, delivery is locked to 2 weeks covering the agreed multi-page responsive build and 2 consolidated feedback cycles upon timely asset handover.`,
+    optionalExtrasNote:
+      'Optional (only if you request later): custom dashboards, extra integrations, or additional languages.',
+    getAlignmentClause: (domain, urgencyPhrase, briefFeatures = []) => {
+      const list =
+        briefFeatures.length > 0
+          ? briefFeatures.slice(0, 4).join(', ')
+          : 'the confirmed items from your brief';
+      return `To replace "${urgencyPhrase}" with a firm ${domain} schedule, delivery is locked to 2 weeks covering ${list} and 2 feedback cycles upon timely asset handover.`;
+    },
     clientExpectation: {
       deliverableScope:
-        'Everything live end-to-end with flexible last-minute feature additions inside the same delivery window.',
+        'Expects the full 2-week build plus last-minute additions inside the same 2-week window.',
       effortMultiplier: '1.8×–2.5× hidden rework risk',
       hiddenRisks:
-        'Mid-sprint feature requests push QA out, causing missed dates and surprise invoice friction.',
-      revisionAllowance: 'Unlimited visual and flow changes',
+        'Adding new requests mid-sprint delays testing and risks missing the 2-week target.',
+      revisionAllowance: 'Unlimited visual and flow changes during the 2 weeks',
       alignmentNote:
-        'Converting vague urgency into a concrete 2-week checklist keeps feedback timely and verifiable.',
+        'Listing which requested items are inside the 2-week window keeps feedback timely and predictable.',
     },
   },
   '2m': {
     key: '2m',
     label: '2 Months',
-    briefDeadlineValue: '2 months (full-stack app with testing & deployment)',
+    briefDeadlineValue: '2 months (full requested scope + testing)',
     outOfScopeAddition:
-      '2-month scope excludes unapproved post-kickoff modules, custom ML training, and ongoing maintenance retainers after handover.',
-    subtitle: 'Full-stack app · persistent DB · auth/testing · structured deployment',
+      '2-month schedule covers all requested items in the current brief. Post-handover extras remain optional.',
+    subtitle: 'All requested items · staged reviews · full testing',
     deliverableScope:
-      'Full-stack application with persistent database schema, authentication/roles, automated & manual testing, and controlled production rollout.',
-    effortMultiplier: '1.0× full engineering cycle',
+      'Complete implementation of all requested items from your brief with milestone reviews, thorough testing, and controlled launch.',
+    effortMultiplier: '1.0× full delivery cycle',
     hiddenRisks:
-      'External vendor onboarding, payment gateway KYC, app store reviews, and evolving business rules can stretch schedule if unapproved early.',
-    revisionAllowance: '3 milestone review cycles + UAT sign-off',
-    getAlignmentClause: (domain, urgencyPhrase) =>
-      `Rather than targeting "${urgencyPhrase}" for a production ${domain} system, a 2-month schedule funds full-stack architecture, database persistence, authentication, end-to-end testing, and controlled deployment.`,
+      'External approvals or changing requirements mid-project can still shift milestones if not confirmed early.',
+    revisionAllowance: '3 milestone review cycles + sign-off',
+    optionalExtrasNote:
+      'Optional (only if you request later): ongoing maintenance, future modules, or growth experiments.',
+    getAlignmentClause: (domain, urgencyPhrase, briefFeatures = []) => {
+      const list =
+        briefFeatures.length > 0
+          ? briefFeatures.join(', ')
+          : 'all requested items in your brief';
+      return `Rather than targeting "${urgencyPhrase}" for this ${domain} build, a 2-month schedule covers ${list} with staged reviews, testing, and controlled launch.`;
+    },
     clientExpectation: {
       deliverableScope:
-        'Production-grade full-stack reliability delivered on an accelerated landing-page schedule.',
+        'Expects every requested item finished to full 2-month quality on a much shorter timeline.',
       effortMultiplier: '2.5×–4× underestimated complexity',
       hiddenRisks:
-        'Security shortcuts, unverified edge cases, data loss risk, and high post-launch bug-fix cost.',
-      revisionAllowance: 'Continuous scope pivots without milestone sign-off',
+        'Compressing a 2-month scope leads to skipped testing, rework, and avoidable launch bugs.',
+      revisionAllowance: 'Continuous scope changes without milestone approval',
       alignmentNote:
-        'Locking acceptance criteria per milestone protects reliability, security, and total delivery budget.',
+        'Approving each requested item by milestone keeps quality, schedule, and budget aligned.',
     },
   },
 };

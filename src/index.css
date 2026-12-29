@@ -1,20 +1,21 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
-
 @theme {
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-obsidian: #060D1F;
-  --color-cobalt-card: #0F1D3D;
-  --color-cobalt-inset: #09142B;
-  --color-cobalt-border: #1E3A5F;
-  --color-cobalt-primary: #2563EB;
-  --color-cyan-accent: #38BDF8;
-  --color-emerald-ready: #10B981;
-  --color-amber-caution: #F59E0B;
-  --color-rose-blocked: #F43F5E;
+  --color-app-canvas: #060D1F;
+  --color-app-surface: #0F1D3D;
+  --color-app-inset: #09142B;
+  --color-app-border: #1E3A5F;
+  --color-brand-blue: #2563EB;
+  --color-brand-blue-dark: #1D4ED8;
+  --color-brand-sky: #38BDF8;
+  --color-brand-amber: #FACC15;
+  --color-brand-amber-hover: #F59E0B;
+  --color-state-ready: #34D399;
+  --color-state-caution: #FCD34D;
+  --color-state-blocked: #FDA4AF;
 }
 
 :root {
@@ -24,12 +25,13 @@
   --bg-inset: #09142B;
   --border-hairline: #1E3A5F;
   --text-primary: #F1F5F9;
-  --text-secondary: #94A3B8;
-  --accent-cobalt: #2563EB;
-  --accent-cyan: #38BDF8;
-  --state-emerald: #10B981;
-  --state-amber: #F59E0B;
-  --state-rose: #F43F5E;
+  --text-secondary: #CBD5E1;
+  --accent-blue: #2563EB;
+  --accent-sky: #38BDF8;
+  --accent-amber: #FACC15;
+  --state-emerald: #34D399;
+  --state-amber: #FCD34D;
+  --state-rose: #FDA4AF;
 }
 
 html,
@@ -44,7 +46,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp custom scrollbars for code, evidence, and split panes */
+/* Safe-area support for mobile bottom navigation */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Clean dark blue scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -57,7 +64,7 @@ body {
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #2C5282;
+  background: #335A8A;
 }
 
 @keyframes veronica-pulse-highlight {
@@ -81,5 +88,43 @@ body {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* Multilingual Executive Print-to-PDF View */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
+    font-family: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans SC", system-ui, sans-serif !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

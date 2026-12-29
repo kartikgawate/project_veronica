@@ -1,16 +1,25 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertOctagon,
   ArrowLeft,
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
   HelpCircle,
   Mail,
   MessageCircle,
   Plus,
+  RefreshCw,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
+import { redactPii } from '../piiRedactor';
+import {
+  analyzeTripwireWithServer,
+  type TripwireServerResult,
+} from '../projectIntelligence';
 import type { EditableBriefFields } from '../step3';
 import {
   analyzeFollowUpMessage,
@@ -32,6 +41,10 @@ interface ScopeTripwireProps {
   onFormatModeChange: (mode: 'email' | 'whatsapp') => void;
   onCopyReply: (text: string, modeLabel: string) => void;
   onGoToBriefAnalysis: () => void;
+  detectedLanguage?: string;
+  piiRedactionEnabled?: boolean;
+  aiConfigured?: boolean;
+  isSignedOff?: boolean;
 }
 
 const CATEGORY_STYLE: Record<
@@ -39,27 +52,27 @@ const CATEGORY_STYLE: Record<
   { badge: string; border: string; highlight: string }
 > = {
   'New Scope': {
-    badge: 'border-[#F43F5E]/45 bg-[#F43F5E]/15 text-[#FDA4AF]',
+    badge: 'border-[#F43F5E]/40 bg-[#881337]/35 text-[#FDA4AF]',
     border: 'border-[#F43F5E]/40',
-    highlight: 'border-[#F43F5E]/60 bg-[#F43F5E]/20 text-[#FECDD3]',
+    highlight: 'border-[#F43F5E]/40 bg-[#881337]/35 text-[#FDA4AF]',
   },
   Clarification: {
-    badge: 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FCD34D]',
+    badge: 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]',
     border: 'border-[#F59E0B]/40',
-    highlight: 'border-[#F59E0B]/60 bg-[#F59E0B]/20 text-[#FDE68A]',
+    highlight: 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FDE68A]',
   },
   Contradiction: {
-    badge: 'border-[#F97316]/50 bg-[#F97316]/15 text-[#FDBA74]',
-    border: 'border-[#F97316]/45',
-    highlight: 'border-[#F97316]/65 bg-[#F97316]/20 text-[#FED7AA]',
+    badge: 'border-[#F97316]/40 bg-[#7C2D12]/35 text-[#FDBA74]',
+    border: 'border-[#F97316]/40',
+    highlight: 'border-[#F97316]/65 bg-[#7C2D12]/35 text-[#FDBA74]',
   },
 };
 
 const RISK_STYLE: Record<RiskLevel, string> = {
-  Low: 'text-[#34D399] border-[#10B981]/35 bg-[#10B981]/10',
-  Medium: 'text-[#FCD34D] border-[#F59E0B]/35 bg-[#F59E0B]/10',
-  High: 'text-[#FDBA74] border-[#F97316]/40 bg-[#F97316]/10',
-  Critical: 'text-[#FDA4AF] border-[#F43F5E]/45 bg-[#F43F5E]/15',
+  Low: 'text-[#34D399] border-[#10B981]/35 bg-[#064E3B]/40',
+  Medium: 'text-[#FCD34D] border-[#F59E0B]/40 bg-[#78350F]/35',
+  High: 'text-[#FDBA74] border-[#F97316]/40 bg-[#7C2D12]/35',
+  Critical: 'text-[#FDA4AF] border-[#F43F5E]/40 bg-[#881337]/35',
 };
 
 function buildHighlightedSegments(text: string, matches: TripwireMatch[]) {
@@ -107,13 +120,81 @@ export function ScopeTripwire({
   onFormatModeChange,
   onCopyReply,
   onGoToBriefAnalysis,
+  detectedLanguage = 'English',
+  piiRedactionEnabled = true,
+  aiConfigured = false,
+  isSignedOff = false,
 }: ScopeTripwireProps) {
   const [copiedReply, setCopiedReply] = useState(false);
+  const [serverResult, setServerResult] = useState<TripwireServerResult | null>(null);
+  const [isCheckingAi, setIsCheckingAi] = useState(false);
+  const runIdRef = useRef(0);
 
-  const result = useMemo(() => {
-    if (!briefFields || !followUpText.trim()) return null;
-    return analyzeFollowUpMessage(followUpText, briefFields, originalAnalyzedText);
-  }, [briefFields, followUpText, originalAnalyzedText]);
+  const redactedFollowUp = useMemo(() => {
+    if (!followUpText.trim()) return '';
+    return piiRedactionEnabled
+      ? redactPii(followUpText).redactedText
+      : followUpText.trim();
+  }, [followUpText, piiRedactionEnabled]);
+
+  const localResult = useMemo(() => {
+    if (!briefFields || !redactedFollowUp) return null;
+    return analyzeFollowUpMessage(redactedFollowUp, briefFields, originalAnalyzedText, isSignedOff);
+  }, [briefFields, redactedFollowUp, originalAnalyzedText, isSignedOff]);
+
+  const runServerAnalysis = async () => {
+    if (!briefFields || !followUpText.trim()) return;
+    const runId = ++runIdRef.current;
+    setIsCheckingAi(true);
+    try {
+      const resp = await analyzeTripwireWithServer({
+        followUpText,
+        originalAnalyzedText,
+        detectedLanguage,
+        piiRedactionEnabled,
+        brief: {
+          projectTitle: briefFields.projectTitle,
+          includedFeatures: briefFields.includedFeatures,
+          technicalConstraints: briefFields.technicalConstraints,
+          timelineDeadline: briefFields.timelineDeadline,
+          budget: briefFields.budget,
+        },
+      });
+      if (runIdRef.current === runId) {
+        setServerResult(resp);
+      }
+    } catch {
+      if (runIdRef.current === runId && localResult) {
+        setServerResult({
+          ...localResult,
+          engineMode: 'fallback',
+          engineNotice: 'AI tripwire unavailable — using local rule-based analysis.',
+          modelUsed: null,
+          detectedLanguage,
+        });
+      }
+    } finally {
+      if (runIdRef.current === runId) {
+        setIsCheckingAi(false);
+      }
+    }
+  };
+
+  // Clear stale AI result when the follow-up message changes
+  useEffect(() => {
+    if (!followUpText.trim()) {
+      runIdRef.current += 1;
+      setServerResult(null);
+      setIsCheckingAi(false);
+      return;
+    }
+    if (serverResult && serverResult.inputText !== redactedFollowUp) {
+      setServerResult(null);
+    }
+  }, [followUpText, redactedFollowUp, serverResult]);
+
+  const result = serverResult ?? localResult;
+  const activeMode = serverResult?.engineMode ?? (aiConfigured ? null : 'fallback');
 
   const highlightedSegments = useMemo(() => {
     if (!result) return [];
@@ -124,7 +205,7 @@ export function ScopeTripwire({
     return (
       <section className="rounded-xl border border-[#1E3A5F] bg-[#0F1D3D] p-6 sm:p-8">
         <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#1E3A5F] bg-[#09142B]">
-          <ShieldAlert className="h-5 w-5 text-[#F43F5E]" aria-hidden="true" />
+          <ShieldAlert className="h-5 w-5 text-[#FDA4AF]" aria-hidden="true" />
         </div>
         <h3 className="mt-4 text-base font-semibold text-[#F1F5F9]">
           Analyze a brief first to arm Scope Tripwire
@@ -166,19 +247,50 @@ export function ScopeTripwire({
       className="space-y-5 rounded-xl border border-[#1E3A5F] bg-[#0F1D3D] p-5 sm:p-6"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-[#F43F5E]" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[#FDA4AF]" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-[#F1F5F9]">
               Scope-Creep Tripwire
             </h3>
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap ${
+                activeMode === 'ai'
+                  ? 'border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399]'
+                  : 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]'
+              }`}
+            >
+              {activeMode === 'ai' ? (
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <Cpu className="h-3 w-3" aria-hidden="true" />
+              )}
+              {activeMode === 'ai' ? 'AI Engine Active' : 'Rule-Based Fallback'}
+            </span>
           </div>
           <p className="mt-1 text-xs text-[#94A3B8]">
             Paste any follow-up client message to flag New Scope, Clarifications, and Contradictions against your active brief.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={runServerAnalysis}
+          disabled={!followUpText.trim() || isCheckingAi}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isCheckingAi ? 'animate-spin' : ''}`} aria-hidden="true" />
+          {isCheckingAi ? 'Analyzing...' : 'Check with AI'}
+        </button>
       </div>
+
+      {serverResult?.engineNotice && (
+        <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#78350F]/35 px-3 py-2 text-xs text-[#FCD34D]">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{serverResult.engineNotice}</span>
+        </div>
+      )}
 
       {/* Compact Read-Only Snapshot of Active Project Brief */}
       <div className="rounded-lg border border-[#1E3A5F] bg-[#09142B] p-3.5">
@@ -243,8 +355,8 @@ export function ScopeTripwire({
                 onClick={() => onFollowUpTextChange(sample.text)}
                 className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
                   isSelected
-                    ? CATEGORY_STYLE[sample.categoryHint].border + ' bg-[#2563EB]/15 text-white'
-                    : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+                    ? CATEGORY_STYLE[sample.categoryHint].border + ' bg-[#1E3A5F]/55 text-[#38BDF8]'
+                    : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
                 }`}
               >
                 <span className="text-xs font-semibold">{sample.label}</span>
@@ -262,11 +374,26 @@ export function ScopeTripwire({
         <textarea
           value={followUpText}
           onChange={(e) => onFollowUpTextChange(e.target.value)}
+          maxLength={12000}
           rows={4}
           placeholder="Paste follow-up client message to check against active scope..."
           aria-label="Follow-up client message"
-          className="w-full resize-y rounded-lg border border-[#1E3A5F] bg-[#09142B] p-3.5 text-sm leading-relaxed text-[#F1F5F9] placeholder-[#64748B] focus:border-[#38BDF8] focus:outline-none focus:ring-2 focus:ring-[#38BDF8]/30"
+          className="w-full resize-y rounded-lg border border-[#1E3A5F] bg-[#09142B] p-3.5 text-sm leading-relaxed text-[#F1F5F9] placeholder-[#64748B] focus:border-[#38BDF8] focus:outline-none focus:ring-2 focus:ring-[#38BDF8]"
         />
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
+          <span>
+            {followUpText.trim()
+              ? 'Live rule-based scan active · click Check with AI for deep review.'
+              : 'Paste a follow-up message or pick a sample above to arm Tripwire.'}
+          </span>
+          <span
+            className={`font-mono tabular-nums ${
+              followUpText.length >= 11400 ? 'text-[#FCD34D]' : ''
+            }`}
+          >
+            {followUpText.length.toLocaleString()} / 12,000 chars
+          </span>
+        </div>
       </div>
 
       {/* Live Classification Output */}
@@ -327,7 +454,7 @@ export function ScopeTripwire({
             </div>
 
             {result.matches.length === 0 ? (
-              <p className="rounded-lg bg-[#10B981]/10 px-3.5 py-2.5 text-xs text-[#34D399]">
+              <p className="rounded-lg bg-[#064E3B]/40 px-3.5 py-2.5 text-xs text-[#34D399]">
                 No unstated scope, contradictions, or clarifications matched in this follow-up note.
               </p>
             ) : (
@@ -367,7 +494,7 @@ export function ScopeTripwire({
                             onClick={() => onLogAsAddOn(m)}
                             className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                               isLogged
-                                ? 'border border-[#10B981]/45 bg-[#10B981]/15 text-[#34D399] cursor-default'
+                                ? 'border border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399] cursor-default'
                                 : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8] cursor-pointer'
                             }`}
                           >
@@ -386,7 +513,7 @@ export function ScopeTripwire({
                         )}
                       </div>
 
-                      <p className="mt-2 font-mono text-xs font-semibold text-white">
+                      <p className="mt-2 font-mono text-xs font-semibold text-[#F1F5F9]">
                         “{m.clause}”
                       </p>
                       <p className="mt-1 text-xs text-[#CBD5E1]">{m.reason}</p>
@@ -426,7 +553,7 @@ export function ScopeTripwire({
                     onClick={() => onFormatModeChange('whatsapp')}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       formatMode === 'whatsapp'
-                        ? 'bg-[#10B981] text-[#060D1F] font-semibold'
+                        ? 'bg-[#047857] text-white font-semibold'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -442,7 +569,7 @@ export function ScopeTripwire({
                 >
                   {copiedReply ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-[#6EE7B7]" aria-hidden="true" />
+                      <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
                       Copied!
                     </>
                   ) : (

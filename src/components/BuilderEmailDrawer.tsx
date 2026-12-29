@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  Link2,
   Mail,
   Send,
   Shield,
@@ -20,9 +21,14 @@ import {
   type SendBuilderEmailPayload,
   type SendBuilderEmailResponse,
 } from '../projectIntelligence';
+import { buildUnifiedOpenQuestions } from '../openQuestions';
 import type { EditableBriefFields, EditableDeliverable } from '../step3';
 import type { TriageSnapshot } from '../triage';
 import type { AnalysisResult } from '../types';
+import {
+  rehydrateFromPiiVault,
+  type PiiVaultMetadata,
+} from '../workspaceStore';
 
 interface BuilderEmailDrawerProps {
   open: boolean;
@@ -38,6 +44,11 @@ interface BuilderEmailDrawerProps {
   receipts: DeliveryReceiptEntry[];
   onReceiptAdded: (entry: DeliveryReceiptEntry) => void;
   onToast: (message: string) => void;
+  workspaceId?: string;
+  activeVault?: PiiVaultMetadata | null;
+  onEscalated?: (note: string) => void;
+  onOpenSignoffModal?: () => void;
+  answers?: Record<string, string>;
 }
 
 export function BuilderEmailDrawer({
@@ -54,6 +65,11 @@ export function BuilderEmailDrawer({
   receipts,
   onReceiptAdded,
   onToast,
+  workspaceId,
+  activeVault = null,
+  onEscalated,
+  onOpenSignoffModal,
+  answers = {},
 }: BuilderEmailDrawerProps) {
   const [recipientEmail, setRecipientEmail] = useState('');
   const [useDefaultRecipient, setUseDefaultRecipient] = useState(
@@ -69,6 +85,10 @@ export function BuilderEmailDrawer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<SendBuilderEmailResponse | null>(null);
   const [previewTab, setPreviewTab] = useState<'html' | 'text'>('html');
+  const [rehydrateConfirmChecked, setRehydrateConfirmChecked] = useState(false);
+  const [isRehydrating, setIsRehydrating] = useState(false);
+  const [rehydratedText, setRehydratedText] = useState<string | null>(null);
+  const [rehydrateError, setRehydrateError] = useState<string | null>(null);
   const initializedDefaultRef = useRef(Boolean(health.defaultBuilderEmailMasked));
 
   useEffect(() => {
@@ -128,13 +148,11 @@ export function BuilderEmailDrawer({
           .filter((q) => Boolean(q.resolvedAnswer))
           .map((q) => ({ question: q.question, answer: q.resolvedAnswer! }));
 
-    const openQuestions = intelligence
-      ? intelligence.questions
-          .filter((q) => q.answer_status !== 'answered')
-          .map((q) => ({ question: q.question_text, priority: q.priority }))
-      : (triage?.questions ?? [])
-          .filter((q) => !q.resolvedAnswer)
-          .map((q) => ({ question: q.question, priority: q.priority }));
+    const openQuestions = buildUnifiedOpenQuestions({
+      intelligence,
+      triage,
+      answers,
+    }).map((q) => ({ question: q.question, priority: q.priority }));
 
     return {
       recipientEmail: useDefaultRecipient && health.defaultBuilderEmailMasked ? undefined : recipientEmail.trim(),
@@ -167,6 +185,7 @@ export function BuilderEmailDrawer({
     };
   }, [
     analysis,
+    answers,
     blockingFoundationalNames,
     briefFields,
     clientName,
@@ -233,6 +252,7 @@ export function BuilderEmailDrawer({
 
       if (resp.status === 'sent') {
         onToast(`Brief sent to builder (${resp.maskedRecipient}).`);
+        onEscalated?.(`Escalated via ${resp.provider.toUpperCase()} to ${resp.maskedRecipient}`);
       } else if (resp.status === 'preview_only') {
         onToast('No email provider configured — opened honest Preview Only mode.');
       } else {
@@ -276,7 +296,7 @@ export function BuilderEmailDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="Deliver Brief to Builder"
-      className="fixed inset-0 z-50 flex items-center justify-end bg-[#060D1F]/80 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-end bg-[#0F172A]/45 backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -302,7 +322,7 @@ export function BuilderEmailDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close builder email drawer"
-            className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1E3A5F]/40 hover:text-white cursor-pointer"
+            className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#09142B] hover:text-[#F1F5F9] cursor-pointer"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -320,7 +340,7 @@ export function BuilderEmailDrawer({
                 Builder Email Address
               </label>
               {health.defaultBuilderEmailMasked && (
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#7DD3FC] cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#38BDF8] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={useDefaultRecipient}
@@ -381,7 +401,7 @@ export function BuilderEmailDrawer({
           <div className="space-y-2.5 rounded-lg bg-[#09142B] p-4 border border-[#1E3A5F] text-xs">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <span className="inline-flex items-center gap-2 text-[#E2E8F0]">
-                <Shield className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+                <Shield className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
                 Include PII-Redacted Copy Only
               </span>
               <input
@@ -423,7 +443,7 @@ export function BuilderEmailDrawer({
           </div>
 
           {blockingFoundationalNames.length > 0 && (
-            <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-3.5 py-2.5 text-xs text-[#FCD34D]">
+            <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#78350F]/35 px-3.5 py-2.5 text-xs text-[#FCD34D]">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
                 {blockingFoundationalNames.length} Foundational item(s) still open:{' '}
@@ -435,7 +455,7 @@ export function BuilderEmailDrawer({
           {errorMsg && (
             <div
               role="alert"
-              className="rounded-lg border border-[#F43F5E]/45 bg-[#F43F5E]/10 px-3.5 py-2 text-xs text-[#FDA4AF]"
+              className="rounded-lg border border-[#F43F5E]/40 bg-[#881337]/35 px-3.5 py-2 text-xs text-[#FDA4AF]"
             >
               {errorMsg}
             </div>
@@ -447,7 +467,7 @@ export function BuilderEmailDrawer({
               type="button"
               onClick={handlePreview}
               disabled={isLoading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-semibold text-[#E2E8F0] hover:border-[#38BDF8]/60 hover:text-white disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-semibold text-[#E2E8F0] hover:border-[#38BDF8] hover:text-[#F1F5F9] disabled:opacity-50 cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
               Preview Email
@@ -470,16 +490,27 @@ export function BuilderEmailDrawer({
             <button
               type="button"
               onClick={handleCopyBody}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9] cursor-pointer"
             >
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
               Copy Email Body
             </button>
 
+            {onOpenSignoffModal && (
+              <button
+                type="button"
+                onClick={onOpenSignoffModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/35 bg-[#064E3B]/40 px-3 py-2 text-xs font-semibold text-[#34D399] hover:bg-[#064E3B]/60 cursor-pointer"
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Create Client Sign-Off Link
+              </button>
+            )}
+
             {safeMailtoHref && (
               <a
                 href={safeMailtoHref}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/45 bg-[#10B981]/15 px-3 py-2 text-xs font-semibold text-[#34D399] hover:bg-[#10B981]/25"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/35 bg-[#064E3B]/40 px-3 py-2 text-xs font-semibold text-[#34D399] hover:bg-[#064E3B]/60"
               >
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 Open in Email App
@@ -493,10 +524,10 @@ export function BuilderEmailDrawer({
               <div
                 className={`flex flex-wrap items-center justify-between gap-2 border-b border-[#1E3A5F] px-3.5 py-2 text-xs ${
                   previewData.status === 'sent'
-                    ? 'bg-[#10B981]/15 text-[#34D399]'
+                    ? 'bg-[#064E3B]/40 text-[#34D399]'
                     : previewData.status === 'failed'
-                    ? 'bg-[#F43F5E]/15 text-[#FDA4AF]'
-                    : 'bg-[#F59E0B]/10 text-[#FCD34D]'
+                    ? 'bg-[#881337]/35 text-[#FDA4AF]'
+                    : 'bg-[#78350F]/35 text-[#FCD34D]'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5 font-medium">
@@ -549,6 +580,89 @@ export function BuilderEmailDrawer({
             </div>
           )}
 
+          {/* Explicit Authorized Local Rehydration (never auto-called, never saved to AI/Firestore) */}
+          {activeVault && workspaceId && (
+            <div className="rounded-lg border border-[#818CF8]/40 bg-[#09142B] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C4B5FD]">
+                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                  Authorized Local Re-Export (24h Encrypted Vault)
+                </p>
+                <span className="font-mono text-[10px] text-[#94A3B8]">
+                  {activeVault.tokenCount} token{activeVault.tokenCount === 1 ? '' : 's'} · {activeVault.vaultMode}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+                Rehydrated values stay strictly in this local view for download/copy — never sent to Gemini, Firestore, or public sign-off links.
+              </p>
+              <label className="flex items-start gap-2 text-[11px] text-[#CBD5E1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rehydrateConfirmChecked}
+                  onChange={(e) => setRehydrateConfirmChecked(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-[#1E3A5F] bg-[#0F1D3D] text-[#6366F1]"
+                />
+                <span>I confirm I am authorized to restore masked PII tokens locally for export.</span>
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!rehydrateConfirmChecked || isRehydrating}
+                  onClick={async () => {
+                    setRehydrateError(null);
+                    setIsRehydrating(true);
+                    try {
+                      const sourceText = previewData?.text || analysis.analyzedText;
+                      const res = await rehydrateFromPiiVault({
+                        vaultId: activeVault.vaultId,
+                        workspaceId,
+                        text: sourceText,
+                      });
+                      setRehydratedText(res.text);
+                      onToast(`Restored ${res.replacedCount} token${res.replacedCount === 1 ? '' : 's'} locally.`);
+                    } catch (err) {
+                      setRehydrateError(err instanceof Error ? err.message : 'Unable to rehydrate tokens.');
+                    } finally {
+                      setIsRehydrating(false);
+                    }
+                  }}
+                  className="rounded-lg border border-[#818CF8]/40 bg-[#312E81]/40 px-3 py-1.5 text-xs font-semibold text-[#C4B5FD] hover:bg-[#6366F1]/30 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                >
+                  {isRehydrating ? 'Rehydrating...' : 'Rehydrate Locally'}
+                </button>
+                {rehydratedText && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyToClipboard(rehydratedText);
+                        onToast(ok ? 'Copied! (Local rehydrated export)' : 'Copy failed.');
+                      }}
+                      className="rounded-lg border border-[#1E3A5F] bg-[#0F1D3D] px-3 py-1.5 text-xs text-[#E2E8F0] hover:border-[#38BDF8] cursor-pointer"
+                    >
+                      Copy Rehydrated
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRehydratedText(null)}
+                      className="rounded-lg px-2 py-1.5 text-xs text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+                    >
+                      Hide
+                    </button>
+                  </>
+                )}
+              </div>
+              {rehydrateError && (
+                <p className="text-[11px] text-[#FDA4AF]">{rehydrateError}</p>
+              )}
+              {rehydratedText && (
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-[#1E3A5F] bg-[#060D1F] p-3 font-mono text-[11px] text-[#E2E8F0]">
+                  {rehydratedText}
+                </pre>
+              )}
+            </div>
+          )}
+
           {/* Session Delivery Receipt Log */}
           {receipts.length > 0 && (
             <div className="border-t border-[#1E3A5F] pt-4">
@@ -576,7 +690,7 @@ export function BuilderEmailDrawer({
                       >
                         {r.status}
                       </span>
-                      <span className="font-mono text-[#64748B]">
+                      <span className="font-mono text-[#94A3B8]">
                         {new Date(r.timestampIso).toLocaleTimeString()}
                       </span>
                     </div>

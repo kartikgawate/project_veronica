@@ -18,14 +18,18 @@ import type { TriageSnapshot } from '../triage';
 import type { TripwireMatch } from '../tripwire';
 import type {
   DynamicRequirement,
+  HealthStatus,
   ProjectIntelligenceResult,
 } from '../projectIntelligence';
+import type { SignoffStatus } from '../signoffStore';
+import type { TokenLedgerEntry } from '../tokenGuardShared';
 import { ClarificationQA } from './ClarificationQA';
 import { DeliverablesChecklist } from './DeliverablesChecklist';
 import { DynamicIntelligencePanel } from './DynamicIntelligencePanel';
 import { EditableProjectBrief } from './EditableProjectBrief';
 import { EvidenceLockQuote } from './EvidenceLockQuote';
 import { GapSimulator } from './GapSimulator';
+import { IndustryPatternsStrip } from './IndustryPatternsStrip';
 import { JsonExportPanel } from './JsonExportPanel';
 import { PipelineStepper } from './PipelineStepper';
 import { PrioritizedQuestions } from './PrioritizedQuestions';
@@ -81,6 +85,8 @@ interface VerificationResultsPaneProps {
   onQuickLoadDetailed: () => void;
   onQuickLoadVague: () => void;
   intelligence: ProjectIntelligenceResult | null;
+  health: HealthStatus;
+  piiRedactionEnabled: boolean;
   aiRecommendedStatus?: 'BLOCKED' | 'CAUTION' | 'READY';
   blockingFoundationalNames?: string[];
   isReanalyzing: boolean;
@@ -99,14 +105,28 @@ interface VerificationResultsPaneProps {
   onSkipDynamicQuestion: (questionId: string) => void;
   onMarkDynamicQuestionUndecided: (questionId: string) => void;
   onReanalyzeAnswers: () => void;
+  onRetryAi?: () => void;
+  activeVersionNumber?: number | null;
+  isBriefLocked?: boolean;
+  isPersistenceBusy?: boolean;
+  onSaveSnapshot?: () => void;
+  onOpenVersionHistory?: () => void;
+  onSignOffLock?: () => void;
+  signoffStatus?: SignoffStatus | 'draft';
+  onOpenSignoffModal?: () => void;
+  industryField?: string;
+  industrySpecialization?: string;
+  industryIsDynamic?: boolean;
+  suggestedPatterns?: TokenLedgerEntry[];
+  onOpenLedgerForPair?: (field: string, specialization: string) => void;
 }
 
 const EARS_STYLE: Record<EarsPattern, string> = {
-  WHEN: 'text-[#7DD3FC] bg-[#38BDF8]/15 border-[#38BDF8]/40',
-  WHILE: 'text-[#34D399] bg-[#10B981]/15 border-[#10B981]/40',
-  'IF-THEN': 'text-[#FCD34D] bg-[#F59E0B]/15 border-[#F59E0B]/40',
-  WHERE: 'text-[#C4B5FD] bg-[#6366F1]/15 border-[#6366F1]/40',
-  SHALL: 'text-[#93C5FD] bg-[#2563EB]/20 border-[#2563EB]/50',
+  WHEN: 'text-[#38BDF8] bg-[#1E3A5F]/55 border-[#38BDF8]/40',
+  WHILE: 'text-[#34D399] bg-[#064E3B]/40 border-[#10B981]/35',
+  'IF-THEN': 'text-[#FCD34D] bg-[#78350F]/35 border-[#F59E0B]/40',
+  WHERE: 'text-[#C4B5FD] bg-[#312E81]/40 border-[#818CF8]/40',
+  SHALL: 'text-[#38BDF8] bg-[#1E3A5F]/55 border-[#BFDBFE]',
 };
 
 export function VerificationResultsPane({
@@ -151,6 +171,8 @@ export function VerificationResultsPane({
   onQuickLoadDetailed,
   onQuickLoadVague,
   intelligence,
+  health,
+  piiRedactionEnabled,
   aiRecommendedStatus,
   blockingFoundationalNames,
   isReanalyzing,
@@ -161,6 +183,20 @@ export function VerificationResultsPane({
   onSkipDynamicQuestion,
   onMarkDynamicQuestionUndecided,
   onReanalyzeAnswers,
+  onRetryAi,
+  activeVersionNumber = null,
+  isBriefLocked = false,
+  isPersistenceBusy = false,
+  onSaveSnapshot,
+  onOpenVersionHistory,
+  onSignOffLock,
+  signoffStatus = 'draft',
+  onOpenSignoffModal,
+  industryField = 'Web Development',
+  industrySpecialization = 'Cafe / Restaurant',
+  industryIsDynamic = false,
+  suggestedPatterns = [],
+  onOpenLedgerForPair,
 }: VerificationResultsPaneProps) {
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
   const [matrixFilter, setMatrixFilter] = useState<MatrixFilter | null>(null);
@@ -197,7 +233,7 @@ export function VerificationResultsPane({
         <>
           <nav
             aria-label="Workspace tools"
-            className="flex items-center gap-1 overflow-x-auto rounded-xl border border-[#1E3A5F] bg-[#09142B] p-1"
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-[#1E3A5F] bg-[#09142B] p-1"
           >
             {(
               [
@@ -214,10 +250,10 @@ export function VerificationResultsPane({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => onTabChange(tab.id)}
-                  className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                  className={`flex-1 min-w-[110px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     isSelected
                       ? 'bg-[#2563EB] text-white shadow-sm'
-                      : 'text-[#94A3B8] hover:bg-[#0F1D3D] hover:text-[#F1F5F9]'
+                      : 'text-[#94A3B8] hover:bg-[#1E3A5F]/50 hover:text-[#F1F5F9]'
                   }`}
                 >
                   {tab.label}
@@ -252,6 +288,9 @@ export function VerificationResultsPane({
               onFormatModeChange={onFormatModeChange}
               onCopyReply={onCopyDraft}
               onGoToBriefAnalysis={() => onTabChange('analysis')}
+              detectedLanguage="English"
+              piiRedactionEnabled={piiRedactionEnabled}
+              aiConfigured={health.aiConfigured}
             />
           )}
 
@@ -295,14 +334,14 @@ export function VerificationResultsPane({
                 <button
                   type="button"
                   onClick={onQuickLoadVague}
-                  className="rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#F43F5E]/60 hover:text-white cursor-pointer"
+                  className="rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#F43F5E]/40 hover:text-[#F1F5F9] cursor-pointer"
                 >
                   Try Vague English (&lt;60 Blocked)
                 </button>
                 <button
                   type="button"
                   onClick={onQuickLoadDetailed}
-                  className="rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#10B981]/60 hover:text-white cursor-pointer"
+                  className="rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3.5 py-2 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#10B981]/35 hover:text-[#F1F5F9] cursor-pointer"
                 >
                   Try Detailed Brief (80+ Ready)
                 </button>
@@ -339,7 +378,7 @@ export function VerificationResultsPane({
           {/* Navigation Tab Strip directly beneath the Readiness Gate */}
           <nav
             aria-label="Workspace tools"
-            className="flex items-center gap-1 overflow-x-auto rounded-xl border border-[#1E3A5F] bg-[#09142B] p-1"
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-[#1E3A5F] bg-[#09142B] p-1"
           >
             {(
               [
@@ -356,10 +395,10 @@ export function VerificationResultsPane({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => onTabChange(tab.id)}
-                  className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                  className={`flex-1 min-w-[110px] rounded-lg px-3 py-2 text-xs font-semibold transition-colors text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     isSelected
                       ? 'bg-[#2563EB] text-white shadow-sm'
-                      : 'text-[#94A3B8] hover:bg-[#0F1D3D] hover:text-[#F1F5F9]'
+                      : 'text-[#94A3B8] hover:bg-[#1E3A5F]/50 hover:text-[#F1F5F9]'
                   }`}
                 >
                   {tab.label}
@@ -371,6 +410,7 @@ export function VerificationResultsPane({
           {activeTab === 'simulator' && (
             <GapSimulator
               analysis={analysis}
+              includedFeaturesField={editableBriefFields?.includedFeatures}
               selectedTimeline={simTimeline}
               onSelectTimeline={onSelectSimTimeline}
               manualUrgency={simManualUrgency}
@@ -394,6 +434,12 @@ export function VerificationResultsPane({
               onFormatModeChange={onFormatModeChange}
               onCopyReply={onCopyDraft}
               onGoToBriefAnalysis={() => onTabChange('analysis')}
+              detectedLanguage={
+                intelligence?.detectedLanguage ?? analysis.stage1Language.language
+              }
+              piiRedactionEnabled={piiRedactionEnabled}
+              aiConfigured={health.aiConfigured}
+              isSignedOff={signoffStatus === 'approved'}
             />
           )}
 
@@ -402,6 +448,7 @@ export function VerificationResultsPane({
           {intelligence && (
             <DynamicIntelligencePanel
               intelligence={intelligence}
+              health={health}
               isReanalyzing={isReanalyzing}
               onOverrideProjectMeta={onOverrideProjectMeta}
               onUpdateRequirement={onUpdateDynamicRequirement}
@@ -410,7 +457,18 @@ export function VerificationResultsPane({
               onSkipQuestion={onSkipDynamicQuestion}
               onMarkQuestionUndecided={onMarkDynamicQuestionUndecided}
               onReanalyzeAnswers={onReanalyzeAnswers}
+              onRetryAi={onRetryAi}
               onSelectOffsetSpan={(spanId) => onSelectHighlight(spanId)}
+            />
+          )}
+
+          {suggestedPatterns.length > 0 && onOpenLedgerForPair && (
+            <IndustryPatternsStrip
+              field={industryField}
+              specialization={industrySpecialization}
+              isDynamicPair={industryIsDynamic}
+              patterns={suggestedPatterns}
+              onOpenLedgerForPair={onOpenLedgerForPair}
             />
           )}
 
@@ -466,6 +524,14 @@ export function VerificationResultsPane({
               editCount={briefEditCount}
               onFieldChange={onBriefFieldChange}
               onResetToAnalyzed={onResetBriefToAnalyzed}
+              activeVersionNumber={activeVersionNumber}
+              isBriefLocked={isBriefLocked}
+              isPersistenceBusy={isPersistenceBusy}
+              onSaveSnapshot={onSaveSnapshot}
+              onOpenVersionHistory={onOpenVersionHistory}
+              onSignOffLock={onSignOffLock}
+              signoffStatus={signoffStatus}
+              onOpenSignoffModal={onOpenSignoffModal}
             />
           )}
 
@@ -492,7 +558,7 @@ export function VerificationResultsPane({
                   Stage 1 · Language Understanding
                 </h3>
               </div>
-              <p className="mt-2.5 text-base font-semibold text-[#7DD3FC]">
+              <p className="mt-2.5 text-base font-semibold text-[#38BDF8]">
                 {analysis.stage1Language.language}
               </p>
               <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
@@ -570,7 +636,7 @@ export function VerificationResultsPane({
                         cardRefs.current[req.id] = el;
                       }}
                       className={`py-3.5 first:pt-1 last:pb-1 transition-colors rounded-md ${
-                        isActive ? 'bg-[#38BDF8]/10 px-2.5 -mx-2.5' : ''
+                        isActive ? 'bg-[#1E3A5F]/55 px-2.5 -mx-2.5' : ''
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -582,7 +648,7 @@ export function VerificationResultsPane({
                         <button
                           type="button"
                           onClick={() => onSelectHighlight(req.id)}
-                          className="font-mono text-[11px] text-[#38BDF8] hover:text-white underline decoration-[#38BDF8]/40 underline-offset-2 tabular-nums cursor-pointer"
+                          className="font-mono text-[11px] text-[#38BDF8] hover:text-[#F1F5F9] underline decoration-[#38BDF8]/40 underline-offset-2 tabular-nums cursor-pointer"
                         >
                           char {req.char_start}–{req.char_end}
                         </button>
@@ -642,7 +708,7 @@ export function VerificationResultsPane({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                <AlertTriangle className="h-4 w-4 text-[#FCD34D]" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-[#F1F5F9]">
                   Stage 4 · Clarification Intelligence
                 </h3>
@@ -659,7 +725,7 @@ export function VerificationResultsPane({
                 Flagged Vague Terms
               </h4>
               {analysis.stage4Clarification.vagueTerms.length === 0 ? (
-                <p className="mt-2 rounded-lg bg-[#10B981]/10 px-3.5 py-2.5 text-xs text-[#34D399]">
+                <p className="mt-2 rounded-lg bg-[#064E3B]/40 px-3.5 py-2.5 text-xs text-[#34D399]">
                   0 vague qualifiers detected in this brief.
                 </p>
               ) : (
@@ -673,7 +739,7 @@ export function VerificationResultsPane({
                           cardRefs.current[vt.id] = el;
                         }}
                         className={`py-3 first:pt-1 last:pb-1 rounded-md transition-colors ${
-                          isActive ? 'bg-[#F59E0B]/10 px-2.5 -mx-2.5' : ''
+                          isActive ? 'bg-[#78350F]/35 px-2.5 -mx-2.5' : ''
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -694,7 +760,7 @@ export function VerificationResultsPane({
                           <button
                             type="button"
                             onClick={() => onSelectHighlight(vt.id)}
-                            className="font-mono text-[11px] text-[#FCD34D] underline decoration-[#F59E0B]/40 underline-offset-2 tabular-nums hover:text-white cursor-pointer"
+                            className="font-mono text-[11px] text-[#FCD34D] underline decoration-[#F59E0B]/40 underline-offset-2 tabular-nums hover:text-[#F1F5F9] cursor-pointer"
                           >
                             char {vt.char_start}–{vt.char_end}
                           </button>
@@ -727,7 +793,7 @@ export function VerificationResultsPane({
                         }}
                         className={`flex flex-wrap items-baseline justify-between gap-2 rounded-lg px-3 py-2 text-xs ${
                           isActive
-                            ? 'bg-[#F43F5E]/20 ring-1 ring-[#F43F5E]'
+                            ? 'bg-[#881337]/35 ring-1 ring-[#F43F5E]'
                             : 'bg-[#09142B]'
                         }`}
                       >
@@ -773,7 +839,7 @@ export function VerificationResultsPane({
                               ? 'text-[#FDA4AF]'
                               : md.severity === 'high'
                               ? 'text-[#FCD34D]'
-                              : 'text-[#7DD3FC]'
+                              : 'text-[#38BDF8]'
                           }`}
                         >
                           {md.severity}

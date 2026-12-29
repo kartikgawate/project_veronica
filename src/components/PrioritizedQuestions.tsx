@@ -42,21 +42,21 @@ const TIER_META: Record<
 > = {
   1: {
     title: '#1 Critical Blockers',
-    badgeClass: 'border-[#F43F5E]/45 bg-[#F43F5E]/15 text-[#FDA4AF]',
+    badgeClass: 'border-[#F43F5E]/40 bg-[#881337]/35 text-[#FDA4AF]',
     headingClass: 'text-[#FDA4AF]',
     borderClass: 'border-[#F43F5E]/40',
   },
   2: {
     title: '#2 Add-on Enhancements',
-    badgeClass: 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FCD34D]',
+    badgeClass: 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]',
     headingClass: 'text-[#FCD34D]',
-    borderClass: 'border-[#F59E0B]/35',
+    borderClass: 'border-[#F59E0B]/40',
   },
   3: {
     title: '#3 Optional Nice-to-Haves',
-    badgeClass: 'border-[#38BDF8]/45 bg-[#38BDF8]/15 text-[#7DD3FC]',
-    headingClass: 'text-[#7DD3FC]',
-    borderClass: 'border-[#38BDF8]/35',
+    badgeClass: 'border-[#38BDF8]/40 bg-[#1E3A5F]/55 text-[#38BDF8]',
+    headingClass: 'text-[#38BDF8]',
+    borderClass: 'border-[#38BDF8]/40',
   },
 };
 
@@ -175,7 +175,7 @@ export function PrioritizedQuestions({
               onClick={() => setFormatMode('whatsapp')}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 formatMode === 'whatsapp'
-                  ? 'bg-[#10B981] text-[#060D1F] font-semibold'
+                  ? 'bg-[#047857] text-white font-semibold'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -191,7 +191,7 @@ export function PrioritizedQuestions({
                 setDraftInputs({});
                 onResetAllAnswers();
               }}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               Reset
@@ -227,7 +227,7 @@ export function PrioritizedQuestions({
 
       {/* Filter Indicator */}
       {activeFilter && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-3 py-2 text-xs text-[#7DD3FC]">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#38BDF8]/40 bg-[#1E3A5F]/55 px-3 py-2 text-xs text-[#38BDF8]">
           <span>
             Showing <strong>{filteredQuestions.length}</strong> question(s) matching{' '}
             <span className="font-mono">
@@ -237,7 +237,7 @@ export function PrioritizedQuestions({
           <button
             type="button"
             onClick={onClearFilter}
-            className="font-medium text-white underline underline-offset-2 cursor-pointer"
+            className="font-medium text-[#F1F5F9] underline underline-offset-2 cursor-pointer"
           >
             Show All
           </button>
@@ -289,9 +289,9 @@ export function PrioritizedQuestions({
                         }}
                         className={`rounded-lg border p-3.5 transition-colors ${
                           isResolved
-                            ? 'border-[#10B981]/40 bg-[#10B981]/5'
+                            ? 'border-[#10B981]/35 bg-[#064E3B]/40'
                             : isFocused
-                            ? 'border-[#38BDF8] bg-[#09142B] ring-1 ring-[#38BDF8]/60'
+                            ? 'border-[#38BDF8] bg-[#09142B] ring-1 ring-[#38BDF8]'
                             : `${meta.borderClass} bg-[#09142B]`
                         }`}
                       >
@@ -307,7 +307,7 @@ export function PrioritizedQuestions({
                               <button
                                 type="button"
                                 onClick={() => onSelectOffsetSpan(q.linkedSpanId!)}
-                                className="font-mono text-[11px] text-[#FCD34D] underline underline-offset-2 hover:text-white cursor-pointer tabular-nums"
+                                className="font-mono text-[11px] text-[#FCD34D] underline underline-offset-2 hover:text-[#F1F5F9] cursor-pointer tabular-nums"
                               >
                                 [{q.linkedOffset.char_start}:{q.linkedOffset.char_end}]
                               </button>
@@ -343,8 +343,8 @@ export function PrioritizedQuestions({
                                 }}
                                 className={`rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
                                   selected
-                                    ? 'border-[#10B981] bg-[#10B981]/20 text-[#ECFDF5]'
-                                    : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+                                    ? 'border-[#10B981] bg-[#064E3B]/40 text-[#6EE7B7]'
+                                    : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
                                 }`}
                               >
                                 {opt}
@@ -378,7 +378,7 @@ export function PrioritizedQuestions({
                             type="submit"
                             className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                               isResolved
-                                ? 'bg-[#10B981] text-[#060D1F] hover:bg-[#34D399]'
+                                ? 'bg-[#047857] text-white hover:bg-[#065F46]'
                                 : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
                             }`}
                           >
@@ -406,11 +406,11 @@ export function PrioritizedQuestions({
           <button
             type="button"
             onClick={handleCopyClick}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A5F] bg-[#09142B] px-3 py-1 text-xs font-medium text-[#E2E8F0] hover:border-[#38BDF8]/60 hover:text-white cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A5F] bg-[#09142B] px-3 py-1 text-xs font-medium text-[#E2E8F0] hover:border-[#38BDF8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
           >
             {copiedDraft ? (
               <>
-                <Check className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+                <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
                 Copied
               </>
             ) : (

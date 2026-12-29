@@ -21,11 +21,13 @@ import type {
   DynamicRequirement,
   DynamicRequirementPriority,
   DynamicRequirementStatus,
+  HealthStatus,
   ProjectIntelligenceResult,
 } from '../projectIntelligence';
 
 interface DynamicIntelligencePanelProps {
   intelligence: ProjectIntelligenceResult;
+  health?: HealthStatus;
   isReanalyzing: boolean;
   onOverrideProjectMeta: (patch: { projectType?: string; projectDomain?: string }) => void;
   onUpdateRequirement: (
@@ -42,6 +44,7 @@ interface DynamicIntelligencePanelProps {
   onSkipQuestion: (questionId: string) => void;
   onMarkQuestionUndecided: (questionId: string) => void;
   onReanalyzeAnswers: () => void;
+  onRetryAi?: () => void;
   onSelectOffsetSpan: (spanId: string, quote?: string | null) => void;
 }
 
@@ -52,15 +55,15 @@ const PRIORITY_LABEL: Record<DynamicRequirementPriority, string> = {
 };
 
 const PRIORITY_BADGE: Record<DynamicRequirementPriority, string> = {
-  foundational: 'border-[#F43F5E]/45 bg-[#F43F5E]/15 text-[#FDA4AF]',
-  flexible: 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FCD34D]',
-  optional: 'border-[#38BDF8]/45 bg-[#38BDF8]/15 text-[#7DD3FC]',
+  foundational: 'border-[#F43F5E]/40 bg-[#881337]/35 text-[#FDA4AF]',
+  flexible: 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]',
+  optional: 'border-[#38BDF8]/40 bg-[#1E3A5F]/55 text-[#38BDF8]',
 };
 
 const STATUS_STYLE: Record<DynamicRequirementStatus, string> = {
-  confirmed: 'border-[#10B981]/45 bg-[#10B981]/15 text-[#34D399]',
-  unclear: 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FCD34D]',
-  missing: 'border-[#F43F5E]/45 bg-[#F43F5E]/15 text-[#FDA4AF]',
+  confirmed: 'border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399]',
+  unclear: 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]',
+  missing: 'border-[#F43F5E]/40 bg-[#881337]/35 text-[#FDA4AF]',
 };
 
 const Q_PRIORITY_RANK: Record<DynamicQuestionPriority, number> = {
@@ -77,6 +80,7 @@ const Q_PRIORITY_LABEL: Record<DynamicQuestionPriority, string> = {
 
 export function DynamicIntelligencePanel({
   intelligence,
+  health,
   isReanalyzing,
   onOverrideProjectMeta,
   onUpdateRequirement,
@@ -85,6 +89,7 @@ export function DynamicIntelligencePanel({
   onSkipQuestion,
   onMarkQuestionUndecided,
   onReanalyzeAnswers,
+  onRetryAi,
   onSelectOffsetSpan,
 }: DynamicIntelligencePanelProps) {
   const [showAllQuestions, setShowAllQuestions] = useState(false);
@@ -142,40 +147,81 @@ export function DynamicIntelligencePanel({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             {isAiActive ? (
-              <Sparkles className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+              <Sparkles className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
             ) : (
-              <Cpu className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+              <Cpu className="h-4 w-4 text-[#FCD34D]" aria-hidden="true" />
             )}
             <h3 className="text-sm font-semibold text-[#F1F5F9]">
               Project Intelligence & Smart Pacing
             </h3>
-            <span
-              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap ${
-                isAiActive
-                  ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
-                  : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FCD34D]'
-              }`}
-            >
-              {isAiActive ? 'AI Engine Active' : 'Rule-Based Fallback'}
+            <span className="group relative inline-flex">
+              <span
+                tabIndex={0}
+                title={
+                  health
+                    ? `ok: ${Boolean(health.ok)} · model: ${health.model} · hasGeminiKey: ${Boolean(health.hasGeminiKey)} · hasResendKey: ${Boolean(health.hasResendKey)} · hasSmtp: ${Boolean(health.hasSmtp)} · hasFirebaseConfig: ${Boolean(health.hasFirebaseConfig)}`
+                    : `model: ${intelligence.modelUsed ?? 'local-fallback'}`
+                }
+                className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                  isAiActive
+                    ? 'border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399]'
+                    : 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]'
+                }`}
+              >
+                {isAiActive ? 'AI Engine Active' : 'Rule-Based Fallback'}
+              </span>
+              {health && (
+                <div
+                  role="tooltip"
+                  className="pointer-events-none absolute left-0 top-full z-30 mt-1.5 hidden w-56 rounded-lg border border-[#1E3A5F] bg-[#060D1F] p-2.5 font-mono text-[10px] leading-relaxed text-[#CBD5E1] shadow-xl group-hover:block group-focus-within:block"
+                >
+                  <div className="mb-1 text-[#38BDF8] font-semibold">Health Flags</div>
+                  <div className="flex justify-between"><span>ok</span><span className={health.ok ? 'text-[#34D399]' : 'text-[#FDA4AF]'}>{String(Boolean(health.ok))}</span></div>
+                  <div className="flex justify-between gap-2"><span>model</span><span className="truncate text-[#E2E8F0]">{health.model}</span></div>
+                  <div className="flex justify-between"><span>hasGeminiKey</span><span className={health.hasGeminiKey ? 'text-[#34D399]' : 'text-[#FCD34D]'}>{String(Boolean(health.hasGeminiKey))}</span></div>
+                  <div className="flex justify-between"><span>hasResendKey</span><span className={health.hasResendKey ? 'text-[#34D399]' : 'text-[#94A3B8]'}>{String(Boolean(health.hasResendKey))}</span></div>
+                  <div className="flex justify-between"><span>hasSmtp</span><span className={health.hasSmtp ? 'text-[#34D399]' : 'text-[#94A3B8]'}>{String(Boolean(health.hasSmtp))}</span></div>
+                  <div className="flex justify-between"><span>hasFirebaseConfig</span><span className={health.hasFirebaseConfig ? 'text-[#34D399]' : 'text-[#94A3B8]'}>{String(Boolean(health.hasFirebaseConfig))}</span></div>
+                </div>
+              )}
             </span>
           </div>
-          <p className="mt-1 text-xs text-[#94A3B8]">
+          <p className="mt-1 text-xs leading-relaxed text-[#94A3B8] break-words">
             AI recommends, you decide. Adjust detected domain, confirm or edit requirements, or skip unclear questions without falsely marking them confirmed.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A5F] bg-[#09142B] px-2.5 py-1 text-[#7DD3FC]">
-            <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-[#1E3A5F] bg-[#09142B] px-2.5 py-1 text-[#38BDF8]">
+            <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {intelligence.detectedLanguage} · {intelligence.detectedScript}
           </span>
         </div>
       </div>
 
       {intelligence.engineNotice && (
-        <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FCD34D]">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{intelligence.engineNotice}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#78350F]/35 px-3 py-2 text-xs text-[#FCD34D]">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">
+              {intelligence.engineNotice}
+              {!isAiActive && ' All your saved answers are kept.'}
+            </span>
+          </div>
+          {!isAiActive && (
+            <button
+              type="button"
+              disabled={isReanalyzing}
+              onClick={() => (onRetryAi ? onRetryAi() : onReanalyzeAnswers())}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#F59E0B] bg-[#0F1D3D] px-2.5 py-1 text-[11px] font-semibold text-[#FCD34D] hover:bg-[#78350F]/55 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isReanalyzing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -216,7 +262,7 @@ export function DynamicIntelligencePanel({
       {/* Optional English Translation Summary for Non-English Briefs */}
       {intelligence.englishTranslationSummary && (
         <div className="rounded-lg border-l-2 border-[#38BDF8] bg-[#09142B] px-3.5 py-2.5">
-          <p className="text-[11px] font-semibold text-[#7DD3FC]">
+          <p className="text-[11px] font-semibold text-[#38BDF8]">
             Optional English Translation Summary (for Builder)
           </p>
           <p className="mt-1 text-xs leading-relaxed text-[#E2E8F0]">
@@ -227,7 +273,7 @@ export function DynamicIntelligencePanel({
 
       {/* Purpose Discovery Alert */}
       {!intelligence.purposeIsClear && (
-        <div className="rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-3.5 py-2.5 text-xs text-[#FCD34D]">
+        <div className="rounded-lg border border-[#F59E0B]/40 bg-[#78350F]/35 px-3.5 py-2.5 text-xs text-[#FCD34D]">
           <strong className="font-semibold">Purpose discovery needed:</strong> The brief is too short to lock technical scope. Answer the discovery questions below first.
         </div>
       )}
@@ -248,7 +294,7 @@ export function DynamicIntelligencePanel({
                 <div className="min-w-0">
                   <p className="truncate font-medium text-[#E2E8F0]">{hint.label}</p>
                   {hint.adaptedFrom !== hint.label && (
-                    <p className="text-[10px] text-[#64748B]">
+                    <p className="text-[10px] text-[#94A3B8]">
                       Adapted from {hint.adaptedFrom}
                     </p>
                   )}
@@ -295,14 +341,18 @@ export function DynamicIntelligencePanel({
           <button
             type="button"
             onClick={onReanalyzeAnswers}
-            disabled={isReanalyzing || answeredCount === 0}
+            disabled={isReanalyzing || (isAiActive && answeredCount === 0)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isReanalyzing ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
-            {isReanalyzing ? 'Re-analyzing...' : 'Re-analyze Answers'}
+            {isReanalyzing
+              ? 'Re-analyzing...'
+              : !isAiActive && answeredCount === 0
+              ? 'Retry AI'
+              : 'Re-analyze Answers'}
           </button>
         </div>
 
@@ -324,9 +374,9 @@ export function DynamicIntelligencePanel({
                   key={q.id}
                   className={`rounded-lg border p-3.5 transition-colors ${
                     isAnswered
-                      ? 'border-[#10B981]/40 bg-[#10B981]/5'
+                      ? 'border-[#10B981]/35 bg-[#064E3B]/40'
                       : isUndecided
-                      ? 'border-[#F59E0B]/45 bg-[#F59E0B]/5'
+                      ? 'border-[#F59E0B]/40 bg-[#78350F]/35'
                       : isSkipped
                       ? 'border-[#334155] bg-[#09142B]/70'
                       : q.priority === 'critical_blocker'
@@ -342,12 +392,12 @@ export function DynamicIntelligencePanel({
                             ? 'text-[#FDA4AF]'
                             : q.priority === 'addon_enhancement'
                             ? 'text-[#FCD34D]'
-                            : 'text-[#7DD3FC]'
+                            : 'text-[#38BDF8]'
                         }`}
                       >
                         {Q_PRIORITY_LABEL[q.priority]}
                       </span>
-                      <span className="font-mono text-[10px] text-[#64748B]">
+                      <span className="font-mono text-[10px] text-[#94A3B8]">
                         {q.question_language}
                       </span>
                     </div>
@@ -375,7 +425,7 @@ export function DynamicIntelligencePanel({
 
                   {isAnswered && !isEditing ? (
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md bg-[#09142B] px-3 py-2 text-xs">
-                      <span className="text-[#ECFDF5]">{q.user_answer}</span>
+                      <span className="text-[#6EE7B7]">{q.user_answer}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -385,7 +435,7 @@ export function DynamicIntelligencePanel({
                           }));
                           setEditingQuestionId(q.id);
                         }}
-                        className="inline-flex items-center gap-1 text-[#7DD3FC] hover:text-white cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#38BDF8] hover:text-[#F1F5F9] cursor-pointer"
                       >
                         <Edit3 className="h-3 w-3" aria-hidden="true" />
                         Edit
@@ -407,8 +457,8 @@ export function DynamicIntelligencePanel({
                               }}
                               className={`rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
                                 selected
-                                  ? 'border-[#10B981] bg-[#10B981]/20 text-[#ECFDF5]'
-                                  : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+                                  ? 'border-[#10B981] bg-[#064E3B]/40 text-[#6EE7B7]'
+                                  : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
                               }`}
                             >
                               {opt}
@@ -443,7 +493,7 @@ export function DynamicIntelligencePanel({
                           <button
                             type="button"
                             onClick={() => onSkipQuestion(q.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#1E3A5F] bg-[#0F1D3D] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#1E3A5F] bg-[#0F1D3D] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
                           >
                             <SkipForward className="h-3 w-3" aria-hidden="true" />
                             Skip
@@ -451,7 +501,7 @@ export function DynamicIntelligencePanel({
                           <button
                             type="button"
                             onClick={() => onMarkQuestionUndecided(q.id)}
-                            className="rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-1.5 text-xs font-medium text-[#FCD34D] hover:bg-[#F59E0B]/20 cursor-pointer whitespace-nowrap"
+                            className="rounded-md border border-[#F59E0B]/40 bg-[#78350F]/35 px-2.5 py-1.5 text-xs font-medium text-[#FCD34D] hover:bg-[#78350F]/35 cursor-pointer whitespace-nowrap"
                           >
                             Undecided
                           </button>
@@ -469,7 +519,7 @@ export function DynamicIntelligencePanel({
           <button
             type="button"
             onClick={() => setShowAllQuestions((prev) => !prev)}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-1.5 text-xs font-medium text-[#7DD3FC] hover:border-[#38BDF8]/60 hover:text-white cursor-pointer"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#09142B] px-3 py-1.5 text-xs font-medium text-[#38BDF8] hover:border-[#38BDF8] hover:text-[#F1F5F9] cursor-pointer"
           >
             {showAllQuestions ? (
               <>
@@ -509,7 +559,7 @@ export function DynamicIntelligencePanel({
           <button
             type="button"
             onClick={onAddCustomRequirement}
-            className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/45 bg-[#38BDF8]/10 px-2.5 py-1 text-xs font-semibold text-[#7DD3FC] hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#1E3A5F]/55 px-2.5 py-1 text-xs font-semibold text-[#38BDF8] hover:bg-[#1E3A5F]/55 cursor-pointer whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Add Custom Requirement
@@ -549,7 +599,7 @@ export function DynamicIntelligencePanel({
                         <button
                           type="button"
                           onClick={() => onSelectOffsetSpan(req.id, req.evidence_quote)}
-                          className="font-mono text-[11px] text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 hover:text-white cursor-pointer tabular-nums"
+                          className="font-mono text-[11px] text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 hover:text-[#F1F5F9] cursor-pointer tabular-nums"
                         >
                           [{req.char_start}:{req.char_end}] “{req.evidence_quote}”
                         </button>
@@ -641,7 +691,7 @@ export function DynamicIntelligencePanel({
                           approval_status: 'approved',
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded border border-[#10B981]/45 bg-[#10B981]/15 px-2 py-1 text-[11px] font-medium text-[#34D399] hover:bg-[#10B981]/25 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded border border-[#10B981]/35 bg-[#064E3B]/40 px-2 py-1 text-[11px] font-medium text-[#34D399] hover:bg-[#064E3B]/60 cursor-pointer"
                     >
                       <Check className="h-3 w-3" aria-hidden="true" />
                       Confirm
@@ -652,7 +702,7 @@ export function DynamicIntelligencePanel({
                       onClick={() =>
                         setEditingReqId(isEditingDesc ? null : req.id)
                       }
-                      className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] bg-[#0F1D3D] px-2 py-1 text-[11px] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] bg-[#0F1D3D] px-2 py-1 text-[11px] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9] cursor-pointer"
                     >
                       <Edit3 className="h-3 w-3" aria-hidden="true" />
                       Edit
@@ -665,7 +715,7 @@ export function DynamicIntelligencePanel({
                           approval_status: 'rejected',
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] bg-[#0F1D3D] px-2 py-1 text-[11px] text-[#94A3B8] hover:border-[#F43F5E]/60 hover:text-[#FDA4AF] cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] bg-[#0F1D3D] px-2 py-1 text-[11px] text-[#94A3B8] hover:border-[#F43F5E]/40 hover:text-[#FDA4AF] cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />
                       Dismiss

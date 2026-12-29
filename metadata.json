@@ -1,6 +1,6 @@
 {
   "name": "Veronica — Evidence-Locked Requirements Verifier",
-  "description": "Standalone, zero-login client-side requirements verifier by Team Six Spartans for CodeWarriors India 2026. Converts English, Hinglish, and Marathi-English briefs into offset-locked EARS requirements, flagged ambiguities, ranked clarification questions, and a live 0–100 Readiness Gate.",
+  "description": "Zero-login requirements verifier by Team Six Spartans. Converts English, Hinglish, Marathi-English, and multilingual briefs into offset-locked EARS requirements, flagged ambiguities, ranked clarification questions, and a live 0–100 Readiness Gate.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

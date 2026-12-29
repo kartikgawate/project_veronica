@@ -4,8 +4,27 @@ import { analyzeBrief } from './analyzer';
 import { copyToClipboard, downloadTextFile } from './clipboard';
 import { BriefInputPane } from './components/BriefInputPane';
 import { BuilderEmailDrawer } from './components/BuilderEmailDrawer';
+import { ClientSignoffModal } from './components/ClientSignoffModal';
 import { Header } from './components/Header';
+import { HelplineDrawer, type HelplineViewContext } from './components/HelplineDrawer';
+import { HomePage } from './components/HomePage';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { NotFoundPage } from './components/NotFoundPage';
+import { PrintableBriefView, type PrintableBriefData } from './components/PrintableBriefView';
+import { SavedBriefsDrawer } from './components/SavedBriefsDrawer';
+import {
+  SendToToolsDrawer,
+  type IncomingWhatsAppDraft,
+} from './components/SendToToolsDrawer';
 import { StickyExportBar } from './components/StickyExportBar';
+import { TokenLedgerDrawer } from './components/TokenLedgerDrawer';
+import { VersionHistoryModal } from './components/VersionHistoryModal';
+import {
+  navigateTo,
+  resolveAppRoute,
+  routeToPath,
+  type ResolvedRoute,
+} from './router';
 import {
   VerificationResultsPane,
   type WorkspaceTab,
@@ -14,7 +33,8 @@ import {
   TIMELINE_REALITIES,
   type SimulatorTimelineKey,
 } from './gapSimulator';
-import { redactPii } from './piiRedactor';
+import { redactPii, tokenizePiiForVault } from './piiRedactor';
+import { buildUnifiedOpenQuestions, splitDeliverablesCoreVsLater } from './openQuestions';
 import {
   analyzeProjectWithServer,
   applyContextualGateToReadiness,
@@ -27,6 +47,26 @@ import {
   type ProjectIntelligenceResult,
 } from './projectIntelligence';
 import { SAMPLE_BRIEFS } from './samples';
+import {
+  buildSignoffUrls,
+  createClientSignoff,
+  fetchClientSignoff,
+  revokeClientSignoff,
+  type ClientSignoffRecord,
+} from './signoffStore';
+import {
+  findMissingIndustryPatterns,
+  resolveFieldSpecialization,
+  SEED_TOKENS,
+  type TokenLedgerEntry,
+  type TokenPriority,
+} from './tokenGuardShared';
+import {
+  ensureSilentAnonIdentity,
+  loadTokenLedger,
+  recordTokenVote,
+  type ActorIdentity,
+} from './tokenLedgerStore';
 import type { TripwireMatch } from './tripwire';
 import {
   applyBriefEditsToReadiness,
@@ -46,14 +86,34 @@ import {
   type TriageSnapshot,
 } from './triage';
 import type { AnalysisResult, SampleBrief } from './types';
+import {
+  buildWorkspaceResumeUrl,
+  deletePiiVaultEntry,
+  deleteSavedBriefDpdp,
+  duplicateSavedBrief,
+  getInitialStorageMode,
+  getOrCreateWorkspaceId,
+  listSavedBriefs,
+  loadBriefVersions,
+  saveBriefSnapshot,
+  storePiiVaultMappings,
+  type BriefVersionSnapshot,
+  type PiiVaultMetadata,
+  type SavedBriefMeta,
+  type SnapshotAction,
+  type StorageMode,
+  type TripwireLogEntry,
+} from './workspaceStore';
 
 interface ToastState {
   id: number;
   message: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export default function App() {
-  // Strictly in-memory DPDP ephemeral state (no localStorage/sessionStorage/cookies)
+  // Active workspace state (briefs save to Cloud Firestore or local browser storage only on explicit actions)
   const [rawBrief, setRawBrief] = useState<string>('');
   const [piiRedactionEnabled, setPiiRedactionEnabled] = useState<boolean>(true);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
@@ -61,7 +121,13 @@ export default function App() {
   const [formatMode, setFormatMode] = useState<'email' | 'whatsapp'>('email');
   const [briefEdits, setBriefEdits] = useState<BriefEditMap>({});
   const [deliverables, setDeliverables] = useState<EditableDeliverable[]>([]);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('analysis');
+  const [route, setRoute] = useState<ResolvedRoute>(() => resolveAppRoute());
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
+    const initial = resolveAppRoute();
+    if (initial.page === 'simulator') return 'simulator';
+    if (initial.page === 'tripwire') return 'tripwire';
+    return 'analysis';
+  });
   const [simTimeline, setSimTimeline] = useState<SimulatorTimelineKey>('2w');
   const [simManualUrgency, setSimManualUrgency] = useState<string>('ASAP');
   const [lastInsertedTimeline, setLastInsertedTimeline] =
@@ -78,11 +144,16 @@ export default function App() {
 
   // Server AI intelligence, global language & Builder Email drawer state
   const [health, setHealth] = useState<HealthStatus>({
+    ok: false,
+    hasGeminiKey: false,
+    hasResendKey: false,
+    hasSmtp: false,
+    hasFirebaseConfig: false,
     aiConfigured: false,
     emailProviderConfigured: false,
     emailProviderName: 'none',
     defaultBuilderEmailMasked: null,
-    model: 'gemini-helium',
+    model: 'gemini-3.5-flash-lite',
   });
   const [questionLanguage, setQuestionLanguage] = useState<string>(
     'Match Input Language'
@@ -93,11 +164,81 @@ export default function App() {
   const [builderEmailOpen, setBuilderEmailOpen] = useState<boolean>(false);
   const [deliveryReceipts, setDeliveryReceipts] = useState<DeliveryReceiptEntry[]>([]);
 
+  // Zero-login workspace persistence (Firestore + Local Session Mode fallback) & PII vault
+  const [workspaceId] = useState<string>(() => getOrCreateWorkspaceId());
+  const [storageMode, setStorageMode] = useState<StorageMode>(() => getInitialStorageMode());
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const [savedBriefs, setSavedBriefs] = useState<SavedBriefMeta[]>([]);
+  const [isLoadingBriefs, setIsLoadingBriefs] = useState<boolean>(false);
+  const [savedBriefsOpen, setSavedBriefsOpen] = useState<boolean>(false);
+  const [activeBriefMeta, setActiveBriefMeta] = useState<SavedBriefMeta | null>(null);
+  const [briefVersions, setBriefVersions] = useState<BriefVersionSnapshot[]>([]);
+  const [isLoadingVersions, setIsLoadingVersions] = useState<boolean>(false);
+  const [versionModalOpen, setVersionModalOpen] = useState<boolean>(false);
+  const [isPersistenceBusy, setIsPersistenceBusy] = useState<boolean>(false);
+  const [tripwireLogs, setTripwireLogs] = useState<TripwireLogEntry[]>([]);
+  const [piiVaultEnabled, setPiiVaultEnabled] = useState<boolean>(false);
+  const [activeVault, setActiveVault] = useState<PiiVaultMetadata | null>(null);
+
+  // Shareable SHA-256 Client Sign-Off & Guided Helpline state
+  const [helplineOpen, setHelplineOpen] = useState<boolean>(false);
+  const [signoffModalOpen, setSignoffModalOpen] = useState<boolean>(false);
+  const [activeSignoff, setActiveSignoff] = useState<ClientSignoffRecord | null>(null);
+  const [signoffStorageMode, setSignoffStorageMode] = useState<StorageMode>('firestore');
+  const [signoffNotice, setSignoffNotice] = useState<string | null>(null);
+  const [isSignoffBusy, setIsSignoffBusy] = useState<boolean>(false);
+
+  // Branded PDF Export & Send-to-Tools Drawer state
+  const [sendToToolsOpen, setSendToToolsOpen] = useState<boolean>(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+
+  // Two-level Field → Specialization Weighted Token Ledger (zero-login silent anon auth)
+  const [tokenLedgerOpen, setTokenLedgerOpen] = useState<boolean>(false);
+  const [tokenEntries, setTokenEntries] = useState<TokenLedgerEntry[]>(() => SEED_TOKENS);
+  const [tokenStorageMode, setTokenStorageMode] = useState<StorageMode>('local');
+  const [anonIdentity, setAnonIdentity] = useState<ActorIdentity | null>(null);
+  const [ledgerField, setLedgerField] = useState<string>('Web Development');
+  const [ledgerSpec, setLedgerSpec] = useState<string>('Cafe / Restaurant');
+  const [isTokenVoteBusy, setIsTokenVoteBusy] = useState<boolean>(false);
+
   const timersRef = useRef<number[]>([]);
   const toastTimerRef = useRef<number | null>(null);
   const customDeliverableSeqRef = useRef<number>(1);
   const customReqSeqRef = useRef<number>(1);
   const analysisRunIdRef = useRef<number>(0);
+  const persistenceInFlightRef = useRef<boolean>(false);
+
+  const resumeUrl = useMemo(() => buildWorkspaceResumeUrl(workspaceId), [workspaceId]);
+
+  const handleNavigate = useCallback((path: string) => {
+    setSavedBriefsOpen(false);
+    setTokenLedgerOpen(false);
+    setHelplineOpen(false);
+    navigateTo(path);
+  }, []);
+
+  const handleWorkspaceTabChange = useCallback((tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    const targetPage =
+      tab === 'simulator' ? 'simulator' : tab === 'tripwire' ? 'tripwire' : 'workspace';
+    navigateTo(routeToPath(targetPage));
+  }, []);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const next = resolveAppRoute();
+      setRoute(next);
+      if (next.page === 'simulator') setActiveTab('simulator');
+      else if (next.page === 'tripwire') setActiveTab('tripwire');
+      else if (next.page === 'workspace') setActiveTab('analysis');
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -108,10 +249,43 @@ export default function App() {
       .catch(() => {
         // Fallback default health state stays active
       });
+
+    setIsLoadingBriefs(true);
+    listSavedBriefs(workspaceId)
+      .then((res) => {
+        if (!active) return;
+        setSavedBriefs(res.data);
+        setStorageMode(res.storageMode);
+        setStorageNotice(res.notice ?? null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setStorageMode('local');
+        setStorageNotice('Cloud sync unavailable — showing Local Session Mode.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingBriefs(false);
+      });
+
+    // Silently initialize Firebase Anonymous Auth + load Token Ledger (zero login UI)
+    ensureSilentAnonIdentity()
+      .then((id) => {
+        if (active) setAnonIdentity(id);
+      })
+      .catch(() => {});
+
+    loadTokenLedger()
+      .then((res) => {
+        if (!active) return;
+        setTokenEntries(res.entries);
+        setTokenStorageMode(res.storageMode);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [workspaceId]);
 
   const clearScheduledTimers = useCallback(() => {
     analysisRunIdRef.current += 1;
@@ -130,15 +304,23 @@ export default function App() {
     };
   }, [clearScheduledTimers]);
 
-  const showToast = useCallback((message: string) => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast({ id: Date.now(), message });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 3200);
-  }, []);
+  const showToast = useCallback(
+    (message: string, action?: { label: string; onClick: () => void }) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({
+        id: Date.now(),
+        message,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, action ? 7000 : 3200);
+    },
+    []
+  );
 
   const piiPreview = useMemo(() => redactPii(rawBrief), [rawBrief]);
 
@@ -159,7 +341,9 @@ export default function App() {
     return resolveBriefFields(baseBriefFields, briefEdits);
   }, [baseBriefFields, briefEdits]);
 
-  // Keep Readiness Gate dynamically synchronized with Step 1, Step 2 answers, Step 3 edits, AND Foundational Hard Blocker rule
+  // Keep Readiness Gate dynamically synchronized with Step 1, Step 2 answers, Step 3 edits, AND Hard Blocker rules.
+  // GUARANTEE: `total` always equals the exact sum of the 6 `breakdown` bars, and `READY` is never shown while
+  // budget, deadline, or any foundational/critical item remains unresolved or undecided.
   const liveGateResult = useMemo(() => {
     if (!analysis || !triage) return null;
     const step2Readiness = computeCombinedReadiness(analysis, triage, answers);
@@ -172,25 +356,57 @@ export default function App() {
           )
         : step2Readiness;
 
-    if (intelligence && intelligence.requirements.length > 0) {
-      // Blend server AI readiness when available while honoring user answers/edits
-      const effectiveBase =
-        intelligence.engineMode === 'ai'
-          ? {
-              ...editedReadiness,
-              total: Math.max(
-                editedReadiness.total,
-                Math.min(100, intelligence.readinessScore + (editedReadiness.total - editedReadiness.baseTotal))
-              ),
-            }
-          : editedReadiness;
-      return applyContextualGateToReadiness(effectiveBase, intelligence.requirements);
+    const sumTotal = Math.min(
+      100,
+      editedReadiness.breakdown.reduce((acc, item) => acc + item.score, 0)
+    );
+    const exactBase = { ...editedReadiness, total: sumTotal };
+
+    const gated =
+      intelligence && intelligence.requirements.length > 0
+        ? applyContextualGateToReadiness(exactBase, intelligence.requirements)
+        : {
+            ...exactBase,
+            aiRecommendedStatus: exactBase.zone,
+            blockingFoundationalNames: [] as string[],
+          };
+
+    const budgetOpen =
+      !resolvedBrief ||
+      /^(|to be confirmed|tbc|tbd|tba|undecided|not decided|not sure)$/i.test(
+        resolvedBrief.fields.budget.trim()
+      ) ||
+      /to be confirmed|undecided|decide later/i.test(resolvedBrief.fields.budget);
+    const deadlineOpen =
+      !resolvedBrief ||
+      /^(|to be confirmed|tbc|tbd|tba|undecided|not decided|not sure)$/i.test(
+        resolvedBrief.fields.timelineDeadline.trim()
+      ) ||
+      /to be confirmed|undecided|decide later/i.test(resolvedBrief.fields.timelineDeadline);
+
+    const extraBlockers: string[] = [];
+    if (budgetOpen && !gated.blockingFoundationalNames.some((n) => /budget/i.test(n))) {
+      extraBlockers.push('Budget');
+    }
+    if (deadlineOpen && !gated.blockingFoundationalNames.some((n) => /deadline|timeline/i.test(n))) {
+      extraBlockers.push('Deadline');
+    }
+    const allBlockers = [...gated.blockingFoundationalNames, ...extraBlockers];
+
+    if (gated.zone === 'READY' && (allBlockers.length > 0 || triage.activeMissingPills.length > 0)) {
+      const blockerCount = Math.max(allBlockers.length, triage.activeMissingPills.length);
+      return {
+        ...gated,
+        zone: 'CAUTION' as const,
+        aiRecommendedStatus: 'CAUTION' as const,
+        gateLabel: `CAUTION — Blocked from READY (${blockerCount} core item${blockerCount === 1 ? '' : 's'} undecided)`,
+        blockingFoundationalNames: allBlockers,
+      };
     }
 
     return {
-      ...editedReadiness,
-      aiRecommendedStatus: editedReadiness.zone,
-      blockingFoundationalNames: [] as string[],
+      ...gated,
+      blockingFoundationalNames: allBlockers,
     };
   }, [analysis, triage, answers, baseBriefFields, resolvedBrief, intelligence]);
 
@@ -208,11 +424,205 @@ export default function App() {
     };
   }, [analysis, liveGateResult]);
 
+  // Match analyzed brief to Field → Specialization & surface missing active industry patterns (Suggested only)
+  const matchedTaxonomy = useMemo(() => {
+    if (!liveAnalysis) {
+      return {
+        field: 'Web Development',
+        specialization: 'Cafe / Restaurant',
+        isDynamic: false,
+      };
+    }
+    return resolveFieldSpecialization(
+      intelligence?.projectType || liveAnalysis.stage2Intent.domain,
+      intelligence?.projectDomain || liveAnalysis.stage2Intent.domain,
+      liveAnalysis.analyzedText
+    );
+  }, [intelligence, liveAnalysis]);
+
+  const suggestedPatterns = useMemo(() => {
+    if (!liveAnalysis) return [];
+    const confirmedLabels = intelligence
+      ? intelligence.requirements
+          .filter((r) => r.status === 'confirmed' && r.approval_status !== 'rejected')
+          .map((r) => `${r.name} ${r.description}`)
+      : (triage?.confirmedItems ?? []).map((i) => `${i.title} ${i.detail}`);
+    return findMissingIndustryPatterns(
+      tokenEntries,
+      matchedTaxonomy.field,
+      matchedTaxonomy.specialization,
+      liveAnalysis.analyzedText,
+      confirmedLabels
+    );
+  }, [intelligence, liveAnalysis, matchedTaxonomy, tokenEntries, triage]);
+
+  useEffect(() => {
+    if (!liveAnalysis) return;
+    setLedgerField(matchedTaxonomy.field);
+    setLedgerSpec(matchedTaxonomy.specialization);
+  }, [liveAnalysis, matchedTaxonomy.field, matchedTaxonomy.specialization]);
+
+  const handleTokenVote = async (params: {
+    field: string;
+    specialization: string;
+    label: string;
+    description?: string;
+    voteAction: 'confirm' | 'reject';
+    priorityVote: TokenPriority;
+  }) => {
+    if (isTokenVoteBusy) return;
+    setIsTokenVoteBusy(true);
+    try {
+      const res = await recordTokenVote({
+        entries: tokenEntries,
+        field: params.field,
+        specialization: params.specialization,
+        label: params.label,
+        description: params.description,
+        voteAction: params.voteAction,
+        priorityVote: params.priorityVote,
+        tier: 'tier1_anon',
+      });
+      setTokenStorageMode(res.storageMode);
+      if (res.updatedEntry) {
+        setTokenEntries((prev) => {
+          const rest = prev.filter((e) => e.tokenId !== res.updatedEntry!.tokenId);
+          return [res.updatedEntry!, ...rest];
+        });
+      }
+      showToast(res.message);
+    } finally {
+      setIsTokenVoteBusy(false);
+    }
+  };
+
+  const persistExplicitSnapshot = useCallback(
+    async (params: {
+      action: SnapshotAction;
+      changeNote: string;
+      analysisOverride?: AnalysisResult;
+      intelligenceOverride?: ProjectIntelligenceResult | null;
+      briefFieldsOverride?: ReturnType<typeof buildBaseBriefFields>;
+      deliverablesOverride?: EditableDeliverable[];
+      answersOverride?: Record<string, string>;
+      tripwireLogsOverride?: TripwireLogEntry[];
+      vaultIdOverride?: string | null;
+      targetBriefMeta?: SavedBriefMeta | null;
+      isLockAction?: boolean;
+      isEscalateAction?: boolean;
+      silentToast?: boolean;
+    }) => {
+      if (persistenceInFlightRef.current) return null;
+      const effAnalysis = params.analysisOverride ?? liveAnalysis;
+      if (!effAnalysis) return null;
+      const effTriage = buildTriageSnapshot(
+        effAnalysis,
+        params.answersOverride ?? answers
+      );
+      const effFields =
+        params.briefFieldsOverride ??
+        (resolvedBrief?.fields && !params.analysisOverride
+          ? resolvedBrief.fields
+          : buildBaseBriefFields(effAnalysis, effTriage));
+      const effIntel = params.intelligenceOverride ?? intelligence;
+      const effDeliverables = params.deliverablesOverride ?? deliverables;
+      const effAnswers = params.answersOverride ?? answers;
+      const effTripwire = params.tripwireLogsOverride ?? tripwireLogs;
+      const effVaultId =
+        params.vaultIdOverride !== undefined
+          ? params.vaultIdOverride
+          : activeVault?.vaultId ?? null;
+      const effMeta =
+        params.targetBriefMeta !== undefined ? params.targetBriefMeta : activeBriefMeta;
+
+      const projectTitle =
+        effFields.projectTitle && effFields.projectTitle !== 'To be confirmed'
+          ? effFields.projectTitle
+          : effIntel?.projectType || `${effAnalysis.stage2Intent.domain} Project`;
+
+      persistenceInFlightRef.current = true;
+      setIsPersistenceBusy(true);
+      try {
+        const res = await saveBriefSnapshot({
+          workspaceId,
+          briefId: effMeta?.briefId ?? null,
+          existingBrief: effMeta,
+          action: params.action,
+          changeNote: params.changeNote,
+          title: projectTitle,
+          projectType: effIntel?.projectType || effAnalysis.stage2Intent.domain,
+          language: effIntel?.detectedLanguage || effAnalysis.stage1Language.language,
+          questionLanguage,
+          readinessScore: effAnalysis.readiness.total,
+          zone: effAnalysis.readiness.zone,
+          redactedBriefText: effAnalysis.analyzedText,
+          canonicalBrief: effFields,
+          deliverables: effDeliverables,
+          answers: effAnswers,
+          tripwireLogs: effTripwire,
+          vaultId: effVaultId,
+          isLockAction: params.isLockAction,
+          isEscalateAction: params.isEscalateAction,
+        });
+
+        setActiveBriefMeta(res.data.brief);
+        setStorageMode(res.storageMode);
+        setStorageNotice(res.notice ?? null);
+        setSavedBriefs((prev) => {
+          const rest = prev.filter((b) => b.briefId !== res.data.brief.briefId);
+          return [res.data.brief, ...rest];
+        });
+        setBriefVersions((prev) => {
+          const rest = prev.filter((v) => v.versionId !== res.data.version.versionId);
+          return [res.data.version, ...rest].sort(
+            (a, b) => b.versionNumber - a.versionNumber
+          );
+        });
+
+        if (!params.silentToast) {
+          showToast(
+            res.storageMode === 'firestore'
+              ? `Saved v${res.data.version.versionNumber} to Cloud (${params.action.replace('_', ' ')}).`
+              : `Saved v${res.data.version.versionNumber} in Local Session Mode.`
+          );
+        }
+        return res.data;
+      } catch {
+        if (!params.silentToast) {
+          showToast('Unable to save snapshot right now — your workspace remains intact.');
+        }
+        return null;
+      } finally {
+        persistenceInFlightRef.current = false;
+        setIsPersistenceBusy(false);
+      }
+    },
+    [
+      activeBriefMeta,
+      activeVault,
+      answers,
+      deliverables,
+      intelligence,
+      liveAnalysis,
+      questionLanguage,
+      resolvedBrief,
+      showToast,
+      tripwireLogs,
+      workspaceId,
+    ]
+  );
+
   const runAnalysisPipeline = useCallback(
     (inputText: string, useRedaction: boolean, preferredQuestionLang?: string) => {
       const trimmed = inputText.trim();
       if (!trimmed) {
         setValidationError('Paste a client project brief or select a sample first.');
+        return;
+      }
+      if (trimmed.length > 20000) {
+        setValidationError(
+          'This brief exceeds the 20,000-character limit. Please shorten it and try again.'
+        );
         return;
       }
 
@@ -225,6 +635,12 @@ export default function App() {
       setIntelligence(null);
       setLastInsertedTimeline(null);
       setLoggedClauseKeys([]);
+      setTripwireLogs([]);
+      setActiveVault(null);
+      setActiveBriefMeta(null);
+      setBriefVersions([]);
+      setActiveSignoff(null);
+      setSignoffNotice(null);
       setActiveTab('analysis');
       setJsonCopied(false);
       setAnalysis(null);
@@ -233,14 +649,24 @@ export default function App() {
       const effectiveLang = preferredQuestionLang ?? questionLanguage;
       const runId = analysisRunIdRef.current;
 
-      // Kick off real server-side AI analysis with immediate fallback handler
+      // Optional tokenized 24h encrypted PII recovery map (runs BEFORE Gemini or Firestore)
+      const tokenized =
+        useRedaction && piiVaultEnabled ? tokenizePiiForVault(trimmed) : null;
+      const safeTextForServer =
+        tokenized && tokenized.totalTokenized > 0 ? tokenized.tokenizedText : trimmed;
+      const vaultPromise: Promise<PiiVaultMetadata | null> =
+        tokenized && tokenized.totalTokenized > 0
+          ? storePiiVaultMappings(workspaceId, tokenized.mappings).catch(() => null)
+          : Promise.resolve(null);
+
+      // Kick off real server-side AI analysis using ONLY redacted/tokenized text
       const intelPromise = analyzeProjectWithServer({
-        text: trimmed,
-        piiRedactionEnabled: useRedaction,
+        text: safeTextForServer,
+        piiRedactionEnabled: tokenized && tokenized.totalTokenized > 0 ? false : useRedaction,
         questionLanguage: effectiveLang,
       }).catch(() =>
         buildFallbackIntelligence(
-          trimmed,
+          useRedaction ? safeTextForServer : trimmed,
           effectiveLang,
           'Rule-based fallback active (analysis request interrupted).'
         )
@@ -259,14 +685,41 @@ export default function App() {
       const tDone = window.setTimeout(() => {
         void (async () => {
           try {
-            const result = analyzeBrief(trimmed, useRedaction, {});
-            const intelResult = await intelPromise;
+            const localSourceText =
+              tokenized && tokenized.totalTokenized > 0 ? tokenized.tokenizedText : trimmed;
+            const localRedactionFlag =
+              tokenized && tokenized.totalTokenized > 0 ? false : useRedaction;
+            const result = analyzeBrief(localSourceText, localRedactionFlag, {});
+            if (tokenized && tokenized.totalTokenized > 0) {
+              result.piiApplied = true;
+              result.piiSummary = {
+                totalMasked: tokenized.totalTokenized,
+                counts: tokenized.counts,
+              };
+            }
+            const [intelResult, storedVault] = await Promise.all([intelPromise, vaultPromise]);
             if (analysisRunIdRef.current !== runId) return;
+            const seededDeliverables = seedDeliverablesFromAnalysis(result);
             setAnalysis(result);
             setIntelligence(intelResult);
-            setDeliverables(seedDeliverablesFromAnalysis(result));
+            setDeliverables(seededDeliverables);
+            setActiveVault(storedVault);
             setStageProgress(5);
             setViewMode('evidence');
+
+            // Explicit Analyze action saves initial v1 snapshot (never auto-saved on keystrokes)
+            void persistExplicitSnapshot({
+              action: 'analyze',
+              changeNote: 'Initial analyzed brief snapshot',
+              analysisOverride: result,
+              intelligenceOverride: intelResult,
+              deliverablesOverride: seededDeliverables,
+              answersOverride: {},
+              tripwireLogsOverride: [],
+              vaultIdOverride: storedVault?.vaultId ?? null,
+              targetBriefMeta: null,
+              silentToast: true,
+            });
           } catch {
             if (analysisRunIdRef.current !== runId) return;
             setStageProgress(0);
@@ -277,7 +730,7 @@ export default function App() {
 
       timersRef.current = [t2, t3, t4, tDone];
     },
-    [clearScheduledTimers, questionLanguage]
+    [clearScheduledTimers, piiVaultEnabled, persistExplicitSnapshot, questionLanguage, workspaceId]
   );
 
   const handleAnalyze = () => {
@@ -309,7 +762,18 @@ export default function App() {
     const sample = SAMPLE_BRIEFS.find((s) => s.id === sampleId);
     if (!sample) return;
     setRawBrief(sample.text);
+    setActiveTab('analysis');
+    handleNavigate('/verify');
     runAnalysisPipeline(sample.text, piiRedactionEnabled);
+  };
+
+  const handleQuickVerifyText = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setRawBrief(trimmed);
+    setActiveTab('analysis');
+    handleNavigate('/verify');
+    runAnalysisPipeline(trimmed, piiRedactionEnabled);
   };
 
   const handleTogglePii = () => {
@@ -454,10 +918,264 @@ export default function App() {
 
     setDeliverables((prev) => [...prev, newItem]);
     setLoggedClauseKeys((prev) => [...prev, match.clauseKey]);
+    setTripwireLogs((prev) => [
+      ...prev,
+      {
+        clauseKey: match.clauseKey,
+        category: match.category,
+        clause: match.clause,
+        loggedAtIso: new Date().toISOString(),
+      },
+    ]);
     showToast(`Logged "${match.clause}" as an Add-on Deliverable.`);
   };
 
+  const handleSaveSnapshot = () => {
+    void persistExplicitSnapshot({
+      action: 'snapshot',
+      changeNote:
+        resolvedBrief && resolvedBrief.editCount > 0
+          ? `Manual snapshot (${resolvedBrief.editCount} brief edit${resolvedBrief.editCount === 1 ? '' : 's'})`
+          : 'Manual snapshot saved',
+    });
+  };
+
+  const handleSignOffLock = () => {
+    void persistExplicitSnapshot({
+      action: 'sign_off_lock',
+      changeNote: 'Brief signed off and locked as immutable milestone',
+      isLockAction: true,
+    });
+  };
+
+  const handleCreateClientSignoff = async (notifyBuilderOnDecision: boolean) => {
+    if (!liveAnalysis || !resolvedBrief || isSignoffBusy) return;
+    setIsSignoffBusy(true);
+    setSignoffNotice(null);
+    try {
+      const briefId = activeBriefMeta?.briefId || `draft-${Date.now()}`;
+      const projectTitle =
+        resolvedBrief.fields.projectTitle &&
+        resolvedBrief.fields.projectTitle !== 'To be confirmed'
+          ? resolvedBrief.fields.projectTitle
+          : intelligence?.projectType || `${liveAnalysis.stage2Intent.domain} Project`;
+
+      const confirmedRequirements = intelligence
+        ? intelligence.requirements
+            .filter((r) => r.approval_status !== 'rejected' && r.status === 'confirmed')
+            .map((r) => `${r.name}: ${r.description}`)
+        : (triage?.confirmedItems ?? []).map((i) => `${i.title}: ${i.detail}`);
+
+      const criticalQuestions = buildUnifiedOpenQuestions({
+        intelligence,
+        triage,
+        answers,
+      }).map((q) => ({
+        id: q.id,
+        question: q.question,
+        whyItMatters: q.whyItMatters || '',
+        priority: q.priority,
+        options: q.options || [],
+      }));
+
+      const res = await createClientSignoff({
+        workspaceId,
+        briefId,
+        projectTitle,
+        projectType: intelligence?.projectType || liveAnalysis.stage2Intent.domain,
+        redactedOriginalQuote: liveAnalysis.analyzedText,
+        confirmedRequirements,
+        excludedScope: resolvedBrief.fields.outOfScope || 'To be confirmed',
+        timeline: resolvedBrief.fields.timelineDeadline || 'To be confirmed',
+        budget: resolvedBrief.fields.budget || 'To be confirmed',
+        deliverables,
+        criticalQuestions,
+        notifyBuilderOnDecision,
+      });
+
+      setActiveSignoff(res.record);
+      setSignoffStorageMode(res.storageMode);
+      setSignoffNotice(res.notice ?? null);
+      showToast(
+        res.storageMode === 'firestore'
+          ? 'Client Sign-Off link created & SHA-256 sealed.'
+          : 'Sign-Off link created in Local Preview Only mode.'
+      );
+    } catch {
+      setSignoffNotice('Unable to create sign-off link right now. Please try again.');
+    } finally {
+      setIsSignoffBusy(false);
+    }
+  };
+
+  const handleSyncClientSignoffStatus = async () => {
+    if (!activeSignoff || isSignoffBusy) return;
+    setIsSignoffBusy(true);
+    try {
+      const res = await fetchClientSignoff(activeSignoff.token);
+      if (!res.record) {
+        setSignoffNotice('Could not find sign-off record.');
+        return;
+      }
+      const prevStatus = activeSignoff.status;
+      setActiveSignoff(res.record);
+      setSignoffStorageMode(res.storageMode);
+      if (res.record.status === 'approved' && prevStatus !== 'approved') {
+        await persistExplicitSnapshot({
+          action: 'client_signed_off',
+          changeNote: `Client signed off (${res.record.clientName || 'Client'}) · SHA-256 ${res.record.sha256Hash.slice(0, 12)}…`,
+          isLockAction: true,
+        });
+      } else {
+        showToast(`Sign-off status synced: ${res.record.status.replace('_', ' ')}.`);
+      }
+    } catch {
+      setSignoffNotice('Unable to sync status right now.');
+    } finally {
+      setIsSignoffBusy(false);
+    }
+  };
+
+  const handleRevokeClientSignoff = async () => {
+    if (!activeSignoff || isSignoffBusy) return;
+    setIsSignoffBusy(true);
+    try {
+      const res = await revokeClientSignoff(activeSignoff);
+      setActiveSignoff(res.record);
+      setSignoffStorageMode(res.storageMode);
+      showToast('Client Sign-Off link revoked.');
+    } finally {
+      setIsSignoffBusy(false);
+    }
+  };
+
+  const handleOpenVersionHistory = async () => {
+    setVersionModalOpen(true);
+    if (!activeBriefMeta) return;
+    setIsLoadingVersions(true);
+    try {
+      const res = await loadBriefVersions(workspaceId, activeBriefMeta.briefId);
+      setBriefVersions(res.data);
+      setStorageMode(res.storageMode);
+      if (res.notice) setStorageNotice(res.notice);
+    } finally {
+      setIsLoadingVersions(false);
+    }
+  };
+
+  const handleRestoreVersion = async (snapshot: BriefVersionSnapshot, note: string) => {
+    const restoredAnalysis = analyzeBrief(
+      snapshot.redactedBriefText || rawBrief || 'Project brief',
+      false,
+      snapshot.answers
+    );
+    setRawBrief(snapshot.redactedBriefText);
+    setAnalysis(restoredAnalysis);
+    setAnswers(snapshot.answers);
+    setBriefEdits(snapshot.canonicalBrief);
+    setDeliverables(snapshot.deliverables);
+    setTripwireLogs(snapshot.tripwireLogs);
+    setLoggedClauseKeys(snapshot.tripwireLogs.map((l) => l.clauseKey));
+    setStageProgress(5);
+    setViewMode('evidence');
+
+    await persistExplicitSnapshot({
+      action: 'restore',
+      changeNote: note,
+      analysisOverride: restoredAnalysis,
+      briefFieldsOverride: snapshot.canonicalBrief,
+      deliverablesOverride: snapshot.deliverables,
+      answersOverride: snapshot.answers,
+      tripwireLogsOverride: snapshot.tripwireLogs,
+    });
+  };
+
+  const handleOpenSavedBrief = async (brief: SavedBriefMeta) => {
+    setIsLoadingVersions(true);
+    try {
+      const res = await loadBriefVersions(workspaceId, brief.briefId);
+      setStorageMode(res.storageMode);
+      const latest = res.data[0];
+      if (!latest) {
+        showToast('No saved snapshots found for this brief.');
+        return;
+      }
+      const restoredAnalysis = analyzeBrief(latest.redactedBriefText || 'Project brief', false, latest.answers);
+      setRawBrief(latest.redactedBriefText);
+      setAnalysis(restoredAnalysis);
+      setAnswers(latest.answers);
+      setBriefEdits(latest.canonicalBrief);
+      setDeliverables(latest.deliverables);
+      setTripwireLogs(latest.tripwireLogs);
+      setLoggedClauseKeys(latest.tripwireLogs.map((l) => l.clauseKey));
+      setQuestionLanguage(latest.questionLanguage || 'Match Input Language');
+      setActiveBriefMeta(brief);
+      setBriefVersions(res.data);
+      setActiveVault(
+        brief.vaultId
+          ? {
+              vaultId: brief.vaultId,
+              tokenCount: 1,
+              expiresAt: '',
+              vaultMode: health.vaultMode === 'persistent' ? 'persistent' : 'ephemeral',
+            }
+          : null
+      );
+      setStageProgress(5);
+      setViewMode('evidence');
+      setSavedBriefsOpen(false);
+      if (route.page === 'briefs' || route.page === 'home' || route.page === 'guide' || route.page === 'ledger' || route.page === 'not_found') {
+        handleNavigate('/verify');
+      }
+      showToast(`Opened "${brief.title}" (v${latest.versionNumber}).`);
+    } finally {
+      setIsLoadingVersions(false);
+    }
+  };
+
+  const handleDuplicateBrief = async (brief: SavedBriefMeta) => {
+    if (persistenceInFlightRef.current) return;
+    persistenceInFlightRef.current = true;
+    setIsPersistenceBusy(true);
+    try {
+      const res = await duplicateSavedBrief(workspaceId, brief);
+      setStorageMode(res.storageMode);
+      setSavedBriefs((prev) => [res.data.brief, ...prev]);
+      showToast(`Duplicated "${brief.title}".`);
+    } catch {
+      showToast('Unable to duplicate brief.');
+    } finally {
+      persistenceInFlightRef.current = false;
+      setIsPersistenceBusy(false);
+    }
+  };
+
+  const handleDeleteSavedBrief = async (brief: SavedBriefMeta) => {
+    if (persistenceInFlightRef.current) return;
+    persistenceInFlightRef.current = true;
+    setIsPersistenceBusy(true);
+    try {
+      const res = await deleteSavedBriefDpdp(workspaceId, brief);
+      setStorageMode(res.storageMode);
+      setSavedBriefs((prev) => prev.filter((b) => b.briefId !== brief.briefId));
+      if (activeBriefMeta?.briefId === brief.briefId) {
+        setActiveBriefMeta(null);
+        setBriefVersions([]);
+        setActiveVault(null);
+      }
+      showToast(`Deleted "${brief.title}" (DPDP wipe complete).`);
+    } catch {
+      showToast('Delete failed — please retry.');
+    } finally {
+      persistenceInFlightRef.current = false;
+      setIsPersistenceBusy(false);
+    }
+  };
+
   const handleClearAll = () => {
+    if (activeVault?.vaultId) {
+      void deletePiiVaultEntry(activeVault.vaultId, workspaceId).catch(() => {});
+    }
     clearScheduledTimers();
     setRawBrief('');
     setAnalysis(null);
@@ -472,6 +1190,14 @@ export default function App() {
     setLastInsertedTimeline(null);
     setFollowUpText('');
     setLoggedClauseKeys([]);
+    setTripwireLogs([]);
+    setActiveVault(null);
+    setActiveBriefMeta(null);
+    setBriefVersions([]);
+    setActiveSignoff(null);
+    setSignoffNotice(null);
+    setSignoffModalOpen(false);
+    setVersionModalOpen(false);
     setStageProgress(0);
     setActiveHighlightId(null);
     setValidationError(null);
@@ -480,7 +1206,7 @@ export default function App() {
     setJsonCopied(false);
     setBuilderEmailOpen(false);
     setDeliveryReceipts([]);
-    showToast('Brief wiped from session memory (DPDP 1-click reset).');
+    showToast('Brief & encrypted vault wiped (DPDP 1-click reset).');
   };
 
   // Dynamic AI Analyst & Smart Pacing handlers ("AI Recommends, User Decides")
@@ -543,15 +1269,76 @@ export default function App() {
     showToast('Custom requirement added — edit details inline.');
   };
 
+  const syncDynamicAnswerToBriefAndTriage = (
+    q: { related_requirement_id?: string | null; question_text: string } | undefined,
+    value: string | null
+  ) => {
+    if (!q) return;
+    const hint = `${q.related_requirement_id ?? ''} ${q.question_text}`.toLowerCase();
+    const isBudget = /budget|बजेट|बजट|cost ceiling|खर्च/.test(hint);
+    const isDeadline = /deadline|timeline|launch|week|date|तारीख|आठवडे|हफ्त|समय|लवकर|जल्दी|urgent/.test(hint);
+    const isPages = /page|screen|पेज|स्क्रीन/.test(hint);
+    const isUsers = /user|audience|customer|ग्राहक|वापरकर्त|यूज़र/.test(hint);
+    const isOwner = /logo|copy|asset|content owner|मजकूर|कंटेंट/.test(hint);
+    const isDod = /acceptance|done|sign-?off|handover|निकष|मानक/.test(hint);
+
+    setAnswers((prev) => {
+      const next = { ...prev };
+      const apply = (k: string) => {
+        if (value && value.trim()) {
+          next[k] = value.trim();
+        } else {
+          delete next[k];
+        }
+      };
+      if (isBudget) apply('triage-q-budget');
+      if (isDeadline) apply('triage-q-deadline');
+      if (isPages) apply('triage-q-pages-screens');
+      if (isUsers) apply('triage-q-target-users');
+      if (isOwner) apply('triage-q-content-owner');
+      if (isDod) apply('triage-q-definition-of-done');
+      return next;
+    });
+
+    if (isBudget || isDeadline || isPages || isUsers || isOwner || isDod) {
+      setBriefEdits((prev) => {
+        const next = { ...prev };
+        if (isBudget) {
+          if (value && value.trim()) next.budget = value.trim();
+          else delete next.budget;
+        }
+        if (isDeadline) {
+          if (value && value.trim()) next.timelineDeadline = value.trim();
+          else delete next.timelineDeadline;
+        }
+        if (isUsers && value && value.trim()) next.targetUsers = value.trim();
+        if (isOwner && value && value.trim()) next.contentOwner = value.trim();
+        if (isDod && value && value.trim()) next.definitionOfDone = value.trim();
+        return next;
+      });
+    }
+  };
+
   const handleAnswerDynamicQuestion = (questionId: string, answer: string) => {
+    const cleanAnswer = answer.trim();
+    const targetQ = intelligence?.questions.find((q) => q.id === questionId);
+    const isUndecided =
+      /^(undecided|not decided|not sure|unsure|decide later|tbd|tbc|to be confirmed)$/i.test(
+        cleanAnswer
+      );
+
+    if (isUndecided) {
+      handleMarkDynamicQuestionUndecided(questionId);
+      return;
+    }
+
     setIntelligence((prev) => {
       if (!prev) return prev;
-      const targetQ = prev.questions.find((q) => q.id === questionId);
       return {
         ...prev,
         questions: prev.questions.map((q) =>
           q.id === questionId
-            ? { ...q, answer_status: 'answered', user_answer: answer }
+            ? { ...q, answer_status: 'answered', user_answer: cleanAnswer }
             : q
         ),
         requirements: targetQ
@@ -563,10 +1350,12 @@ export default function App() {
           : prev.requirements,
       };
     });
-    showToast('Answer saved — Readiness Gate updated. Click Re-analyze Answers to check for new gaps.');
+    syncDynamicAnswerToBriefAndTriage(targetQ, cleanAnswer);
+    showToast('Answer saved — score, brief, deadline & budget updated.');
   };
 
   const handleSkipDynamicQuestion = (questionId: string) => {
+    const targetQ = intelligence?.questions.find((q) => q.id === questionId);
     setIntelligence((prev) => {
       if (!prev) return prev;
       // Never mark skipped items as confirmed or approved
@@ -579,13 +1368,14 @@ export default function App() {
         ),
       };
     });
+    syncDynamicAnswerToBriefAndTriage(targetQ, null);
     showToast('Question skipped — remains unresolved.');
   };
 
   const handleMarkDynamicQuestionUndecided = (questionId: string) => {
+    const targetQ = intelligence?.questions.find((q) => q.id === questionId);
     setIntelligence((prev) => {
       if (!prev) return prev;
-      const targetQ = prev.questions.find((q) => q.id === questionId);
       // Never mark undecided items as confirmed
       return {
         ...prev,
@@ -607,6 +1397,7 @@ export default function App() {
           : prev.requirements,
       };
     });
+    syncDynamicAnswerToBriefAndTriage(targetQ, null);
     showToast('Marked as Undecided — kept open in Readiness Gate.');
   };
 
@@ -625,11 +1416,11 @@ export default function App() {
       setIntelligence(updated);
       showToast(
         updated.engineMode === 'ai'
-          ? 'Re-analyzed with Gemini — updated requirements and open questions.'
-          : 'Re-evaluated using rule-based fallback.'
+          ? 'Re-analyzed with AI — updated requirements and open questions.'
+          : 'AI was unavailable — all saved answers were kept. Click Retry anytime.'
       );
     } catch {
-      showToast('Re-analysis failed — keeping your current answers intact.');
+      showToast('AI could not finish — all your saved answers were kept. Click Retry to try again.');
     } finally {
       setIsReanalyzing(false);
     }
@@ -718,17 +1509,279 @@ export default function App() {
     showToast('Downloaded veronica-project-brief.md.');
   };
 
+  const printableBriefData = useMemo<PrintableBriefData | null>(() => {
+    if (!liveAnalysis || !triage || !resolvedBrief) return null;
+    const { coreDeliverables, laterRequests } = splitDeliverablesCoreVsLater(
+      deliverables,
+      tripwireLogs
+    );
+    const evidenceSpans = coreDeliverables
+      .filter((d) => typeof d.char_start === 'number' && typeof d.char_end === 'number' && d.evidence_quote)
+      .slice(0, 15)
+      .map((d) => ({
+        label: d.ears_type,
+        quote: d.evidence_quote,
+        char_start: d.char_start as number,
+        char_end: d.char_end as number,
+      }));
+    const pendingQs = buildUnifiedOpenQuestions({
+      intelligence,
+      triage,
+      answers,
+    }).map((q) => ({ question: q.question, priority: q.priority }));
+    return {
+      projectTitle: resolvedBrief.fields.projectTitle || 'Untitled Project Brief',
+      projectType: intelligence?.projectType || liveAnalysis.stage2Intent.domain || 'Project Spec',
+      detectedLanguage:
+        intelligence?.detectedLanguage || liveAnalysis.stage1Language.language || 'English',
+      readinessScore: liveAnalysis.readiness.total,
+      readinessZone: liveAnalysis.readiness.zone,
+      timeline: resolvedBrief.fields.timelineDeadline || 'To be confirmed',
+      budget: resolvedBrief.fields.budget || 'To be confirmed',
+      redactedQuote: liveAnalysis.analyzedText,
+      evidenceSpans,
+      blockingItems: liveGateResult?.blockingFoundationalNames ?? [],
+      confirmedItems: triage.confirmedItems.map((i) => `${i.title}: ${i.detail}`),
+      unclearItems: triage.unclearItems.map((i) => `${i.title}: ${i.detail}`),
+      missingItems: triage.missingItems.map((i) => `${i.title}: ${i.detail}`),
+      deliverables: coreDeliverables.map((d) => ({
+        ears_type: d.ears_type,
+        priority: d.priority,
+        statement: d.statement,
+        status: d.status,
+        scopeTag: 'Core' as const,
+      })),
+      laterRequests: laterRequests.map((l) => ({
+        statement: l.statement,
+        priority: l.priority,
+        status: l.status,
+      })),
+      pendingQuestions: pendingQs,
+      sha256Seal: activeSignoff?.isLocked ? activeSignoff.sha256Hash : null,
+      clientSignoffName: activeSignoff?.isLocked ? activeSignoff.clientName : null,
+      clientSignoffTimestamp: activeSignoff?.isLocked ? activeSignoff.decidedAtIso : null,
+    };
+  }, [liveAnalysis, triage, resolvedBrief, deliverables, tripwireLogs, answers, intelligence, liveGateResult, activeSignoff]);
+
+  const handlePrintMultilingualPdf = () => {
+    if (!printableBriefData) {
+      showToast('Analyze a brief before printing.');
+      return;
+    }
+    window.print();
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!printableBriefData) {
+      showToast('Analyze a brief before downloading a PDF.');
+      return;
+    }
+    setIsDownloadingPdf(true);
+    try {
+      const res = await fetch('/api/export/pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...printableBriefData,
+          timestampIso: new Date().toISOString(),
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.requiresPrintView) {
+          showToast(
+            data.message ||
+              'Complex script detected — opening Print / Multilingual PDF for crisp glyphs.',
+            { label: 'Open Print View', onClick: () => window.print() }
+          );
+          return;
+        }
+        showToast(data.error || 'Could not generate PDF.');
+        return;
+      }
+      if (!res.ok) {
+        showToast(`PDF export failed (HTTP ${res.status}).`);
+        return;
+      }
+      const normalizedHeader = res.headers.get('x-veronica-normalized-symbols');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${printableBriefData.projectTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'veronica-brief'}-veronica.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      if (normalizedHeader && normalizedHeader.includes('INR')) {
+        showToast('Downloaded executive PDF (₹ shown as INR — use Print View for native ₹ glyph).', {
+          label: 'Print View',
+          onClick: () => window.print(),
+        });
+      } else {
+        showToast('Downloaded executive A4 PDF.');
+      }
+    } catch {
+      showToast('Network error while generating PDF.');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleImportWhatsAppDrafts = useCallback(
+    async (drafts: IncomingWhatsAppDraft[]) => {
+      if (drafts.length === 0) return;
+      let lastSavedBrief: SavedBriefMeta | null = null;
+      for (const draft of drafts) {
+        const parsed = analyzeBrief(draft.redactedText, false, {});
+        const baseFields = buildBaseBriefFields(parsed, buildTriageSnapshot(parsed, {}));
+        const seededDeliverables = seedDeliverablesFromAnalysis(parsed);
+        const title = `${draft.senderLabel}: ${draft.projectType}`.slice(0, 120);
+        const saveRes = await saveBriefSnapshot({
+          workspaceId,
+          briefId: null,
+          existingBrief: null,
+          action: 'analyze',
+          changeNote: `Incoming WhatsApp draft (${draft.source === 'tester' ? 'Webhook Tester' : 'Meta Business'}, ${draft.senderHash})`,
+          title,
+          projectType: draft.projectType,
+          language: draft.detectedLanguage,
+          questionLanguage: 'Match Input Language',
+          readinessScore: draft.readinessScore,
+          zone: draft.readinessZone,
+          redactedBriefText: draft.redactedText,
+          canonicalBrief: { ...baseFields, projectTitle: title },
+          deliverables: seededDeliverables,
+          answers: {},
+          tripwireLogs: [],
+          vaultId: null,
+        });
+        setStorageMode(saveRes.storageMode);
+        lastSavedBrief = saveRes.data.brief;
+        setSavedBriefs((prev) => [
+          saveRes.data.brief,
+          ...prev.filter((b) => b.briefId !== saveRes.data.brief.briefId),
+        ]);
+      }
+      if (lastSavedBrief) {
+        const briefToOpen = lastSavedBrief;
+        showToast(
+          `Saved ${drafts.length} incoming WhatsApp draft${drafts.length > 1 ? 's' : ''} to Saved Briefs.`,
+          {
+            label: 'Open Incoming Draft',
+            onClick: () => {
+              setSendToToolsOpen(false);
+              void handleOpenSavedBrief(briefToOpen);
+            },
+          }
+        );
+      }
+    },
+    [workspaceId, showToast]
+  );
+
+  const activeSignoffUrl = activeSignoff ? buildSignoffUrls(activeSignoff.token).pathUrl : null;
   const isAnalyzing = stageProgress >= 1 && stageProgress <= 4;
+  const isWorkspaceRoute =
+    route.page === 'workspace' || route.page === 'simulator' || route.page === 'tripwire';
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#060D1F] text-[#F1F5F9]">
-      <Header />
+    <>
+      {printableBriefData && <PrintableBriefView data={printableBriefData} />}
+      <div className="no-print flex min-h-screen flex-col bg-[#060D1F] text-[#F1F5F9]">
+      <Header
+        savedBriefs={savedBriefs}
+        savedBriefsCount={savedBriefs.length}
+        storageMode={storageMode}
+        activePage={route.page}
+        onNavigate={handleNavigate}
+        onOpenSavedBrief={(brief) => void handleOpenSavedBrief(brief)}
+        onSelectSample={handleQuickSampleAndAnalyze}
+        onQuickVerifyText={handleQuickVerifyText}
+      />
 
       <main
-        className={`mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8 ${
-          liveAnalysis ? 'pb-12' : ''
+        className={`mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6 lg:px-8 ${
+          liveAnalysis && isWorkspaceRoute ? 'pb-32 md:pb-16' : 'pb-24 md:pb-8'
         }`}
       >
+        {route.page === 'home' && (
+          <HomePage
+            savedBriefs={savedBriefs}
+            onNavigate={handleNavigate}
+            onSelectSample={handleQuickSampleAndAnalyze}
+            onOpenSavedBrief={(brief) => void handleOpenSavedBrief(brief)}
+          />
+        )}
+        {route.page === 'briefs' && (
+          <SavedBriefsDrawer
+            open
+            variant="page"
+            onClose={() => handleNavigate('/')}
+            workspaceId={workspaceId}
+            resumeUrl={resumeUrl}
+            storageMode={storageMode}
+            storageNotice={storageNotice}
+            briefs={savedBriefs}
+            activeBriefId={activeBriefMeta?.briefId ?? null}
+            hasActiveAnalysis={Boolean(liveAnalysis)}
+            isBusy={isPersistenceBusy}
+            isLoadingList={isLoadingBriefs}
+            onSaveCurrent={handleSaveSnapshot}
+            onOpenBrief={(brief) => void handleOpenSavedBrief(brief)}
+            onDuplicateBrief={(brief) => void handleDuplicateBrief(brief)}
+            onDeleteBrief={(brief) => void handleDeleteSavedBrief(brief)}
+            onToast={showToast}
+          />
+        )}
+
+        {route.page === 'ledger' && (
+          <TokenLedgerDrawer
+            open
+            variant="page"
+            onClose={() => handleNavigate('/')}
+            entries={tokenEntries}
+            storageMode={tokenStorageMode}
+            identity={anonIdentity}
+            selectedField={ledgerField}
+            selectedSpecialization={ledgerSpec}
+            onSelectPair={(field, specialization) => {
+              setLedgerField(field);
+              setLedgerSpec(specialization);
+            }}
+            isBusy={isTokenVoteBusy}
+            onVote={handleTokenVote}
+          />
+        )}
+
+        {route.page === 'guide' && (
+          <HelplineDrawer
+            open
+            variant="page"
+            onClose={() => handleNavigate('/')}
+            workspaceId={workspaceId}
+            currentView={(!liveAnalysis ? 'zero' : activeTab) as HelplineViewContext}
+            briefTitle={
+              activeBriefMeta?.title ||
+              resolvedBrief?.fields.projectTitle ||
+              undefined
+            }
+            readinessScore={liveAnalysis?.readiness.total}
+            onToast={showToast}
+          />
+        )}
+
+        {route.page === 'not_found' && (
+          <NotFoundPage path={route.path} onNavigate={handleNavigate} />
+        )}
+
+        {isWorkspaceRoute && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:items-start">
           <BriefInputPane
             rawBrief={rawBrief}
@@ -736,6 +1789,9 @@ export default function App() {
             onSelectSample={handleSelectSample}
             piiRedactionEnabled={piiRedactionEnabled}
             onTogglePiiRedaction={handleTogglePii}
+            piiVaultEnabled={piiVaultEnabled}
+            onTogglePiiVault={() => setPiiVaultEnabled((prev) => !prev)}
+            activeVault={activeVault}
             piiPreview={piiPreview}
             analysis={liveAnalysis}
             viewMode={viewMode}
@@ -746,6 +1802,7 @@ export default function App() {
             validationError={validationError}
             engineMode={intelligence?.engineMode ?? null}
             aiConfigured={health.aiConfigured}
+            health={health}
             questionLanguage={questionLanguage}
             onQuestionLanguageChange={setQuestionLanguage}
             onAnalyze={handleAnalyze}
@@ -755,7 +1812,7 @@ export default function App() {
           <VerificationResultsPane
             stageProgress={stageProgress}
             activeTab={activeTab}
-            onTabChange={setActiveTab}
+            onTabChange={handleWorkspaceTabChange}
             simTimeline={simTimeline}
             onSelectSimTimeline={setSimTimeline}
             simManualUrgency={simManualUrgency}
@@ -794,6 +1851,8 @@ export default function App() {
             onQuickLoadVague={() => handleQuickSampleAndAnalyze('vague-english')}
             onQuickLoadDetailed={() => handleQuickSampleAndAnalyze('detailed-brief')}
             intelligence={intelligence}
+            health={health}
+            piiRedactionEnabled={piiRedactionEnabled}
             aiRecommendedStatus={liveGateResult?.aiRecommendedStatus}
             blockingFoundationalNames={liveGateResult?.blockingFoundationalNames}
             isReanalyzing={isReanalyzing}
@@ -804,32 +1863,100 @@ export default function App() {
             onSkipDynamicQuestion={handleSkipDynamicQuestion}
             onMarkDynamicQuestionUndecided={handleMarkDynamicQuestionUndecided}
             onReanalyzeAnswers={handleReanalyzeAnswers}
+            onRetryAi={handleReanalyzeAnswers}
+            activeVersionNumber={activeBriefMeta?.latestVersion ?? null}
+            isBriefLocked={Boolean(activeBriefMeta?.isLocked)}
+            isPersistenceBusy={isPersistenceBusy}
+            onSaveSnapshot={handleSaveSnapshot}
+            onOpenVersionHistory={handleOpenVersionHistory}
+            onSignOffLock={handleSignOffLock}
+            signoffStatus={activeSignoff?.status ?? 'draft'}
+            onOpenSignoffModal={() => setSignoffModalOpen(true)}
+            industryField={matchedTaxonomy.field}
+            industrySpecialization={matchedTaxonomy.specialization}
+            industryIsDynamic={matchedTaxonomy.isDynamic}
+            suggestedPatterns={suggestedPatterns}
+            onOpenLedgerForPair={(field, specialization) => {
+              setLedgerField(field);
+              setLedgerSpec(specialization);
+              setTokenLedgerOpen(true);
+            }}
           />
         </div>
+        )}
       </main>
 
       <footer
-        className={`border-t border-[#1E3A5F] bg-[#060D1F] ${
-          liveAnalysis ? 'pb-20 sm:pb-16' : ''
+        className={`border-t border-[#1E3A5F] bg-[#0F1D3D] ${
+          liveAnalysis && isWorkspaceRoute ? 'pb-36 md:pb-16' : 'pb-20 md:pb-0'
         }`}
       >
         <div className="mx-auto max-w-[1440px] px-4 py-4 text-center text-xs leading-relaxed text-[#94A3B8] sm:px-6 lg:px-8">
-          Veronica — Evidence-Locked Requirements Verifier | Team Six Spartans (Vishwajeet Suryawanshi, Ankita Pawar, Chandrakant Khaire, Kartik Gawate, Bhavesh Shelke) | CodeWarriors India 2026 | Clarify. Align. Build.
+          Veronica — Evidence-Locked Requirements Verifier · Team Six Spartans (Vishwajeet Suryawanshi, Ankita Pawar, Chandrakant Khaire, Kartik Gawate, Bhavesh Shelke) · Clarify. Align. Build. · Zero login · Local/Cloud DPDP delete controls built in.
         </div>
       </footer>
 
+      <MobileBottomNav
+        activePage={route.page}
+        savedBriefsCount={savedBriefs.length}
+        onNavigate={handleNavigate}
+      />
+
       {/* Bottom Sticky 1-Click Copy & Export Bar */}
-      {liveAnalysis && (
+      {liveAnalysis && isWorkspaceRoute && (
         <StickyExportBar
           formatMode={formatMode}
           readinessTotal={liveAnalysis.readiness.total}
+          pdfBusy={isDownloadingPdf}
           onCopyFullBrief={handleCopyFullBrief}
           onCopyClientQuestions={handleCopyClientQuestions}
           onCopyEarsJson={handleCopyEarsJson}
           onDownloadMarkdown={handleDownloadMarkdown}
+          onDownloadPdf={() => void handleDownloadPdf()}
+          onPrintMultilingualPdf={handlePrintMultilingualPdf}
+          onOpenSendToTools={() => setSendToToolsOpen(true)}
           onOpenBuilderEmail={() => setBuilderEmailOpen(true)}
+          onOpenSignoffModal={() => setSignoffModalOpen(true)}
         />
       )}
+
+      {/* Saved Briefs Slide-Over Drawer */}
+      <SavedBriefsDrawer
+        open={savedBriefsOpen}
+        onClose={() => setSavedBriefsOpen(false)}
+        workspaceId={workspaceId}
+        resumeUrl={resumeUrl}
+        storageMode={storageMode}
+        storageNotice={storageNotice}
+        briefs={savedBriefs}
+        activeBriefId={activeBriefMeta?.briefId ?? null}
+        hasActiveAnalysis={Boolean(liveAnalysis)}
+        isBusy={isPersistenceBusy}
+        isLoadingList={isLoadingBriefs}
+        onSaveCurrent={handleSaveSnapshot}
+        onOpenBrief={(brief) => void handleOpenSavedBrief(brief)}
+        onDuplicateBrief={(brief) => void handleDuplicateBrief(brief)}
+        onDeleteBrief={(brief) => void handleDeleteSavedBrief(brief)}
+        onToast={showToast}
+      />
+
+      {/* Version History & Diff Modal */}
+      <VersionHistoryModal
+        open={versionModalOpen}
+        onClose={() => setVersionModalOpen(false)}
+        briefTitle={
+          activeBriefMeta?.title ||
+          resolvedBrief?.fields.projectTitle ||
+          'Current Project Brief'
+        }
+        versions={briefVersions}
+        storageMode={storageMode}
+        isLoading={isLoadingVersions}
+        isBusy={isPersistenceBusy}
+        onRestoreAsNewVersion={(snapshot, note) =>
+          void handleRestoreVersion(snapshot, note)
+        }
+      />
 
       {/* Builder Email Handoff Drawer */}
       {liveAnalysis && (
@@ -844,13 +1971,111 @@ export default function App() {
           deliverables={deliverables}
           blockingFoundationalNames={liveGateResult?.blockingFoundationalNames ?? []}
           rawBrief={rawBrief}
+          answers={answers}
           receipts={deliveryReceipts}
           onReceiptAdded={(entry) =>
             setDeliveryReceipts((prev) => [entry, ...prev])
           }
           onToast={showToast}
+          workspaceId={workspaceId}
+          activeVault={activeVault}
+          onEscalated={(note) => {
+            void persistExplicitSnapshot({
+              action: 'escalate',
+              changeNote: note,
+              isEscalateAction: true,
+            });
+          }}
+          onOpenSignoffModal={() => {
+            setBuilderEmailOpen(false);
+            setSignoffModalOpen(true);
+          }}
         />
       )}
+
+      {/* Shareable SHA-256 Client Sign-Off Modal */}
+      {liveAnalysis && (
+        <ClientSignoffModal
+          open={signoffModalOpen}
+          onClose={() => setSignoffModalOpen(false)}
+          briefTitle={
+            activeBriefMeta?.title ||
+            resolvedBrief?.fields.projectTitle ||
+            'Current Project Brief'
+          }
+          activeSignoff={activeSignoff}
+          storageMode={signoffStorageMode}
+          notice={signoffNotice}
+          isBusy={isSignoffBusy}
+          onCreateLink={(notify) => void handleCreateClientSignoff(notify)}
+          onSyncStatus={() => void handleSyncClientSignoffStatus()}
+          onRevokeLink={() => void handleRevokeClientSignoff()}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Guided Helpline & Escalation Drawer */}
+      <HelplineDrawer
+        open={helplineOpen}
+        onClose={() => setHelplineOpen(false)}
+        workspaceId={workspaceId}
+        currentView={
+          (!liveAnalysis ? 'zero' : activeTab) as HelplineViewContext
+        }
+        briefTitle={
+          activeBriefMeta?.title ||
+          resolvedBrief?.fields.projectTitle ||
+          undefined
+        }
+        readinessScore={liveAnalysis?.readiness.total}
+        onToast={showToast}
+      />
+
+      {/* Two-Level Field → Specialization Weighted Token Ledger Drawer */}
+      <TokenLedgerDrawer
+        open={tokenLedgerOpen}
+        onClose={() => setTokenLedgerOpen(false)}
+        entries={tokenEntries}
+        storageMode={tokenStorageMode}
+        identity={anonIdentity}
+        selectedField={ledgerField}
+        selectedSpecialization={ledgerSpec}
+        onSelectPair={(field, specialization) => {
+          setLedgerField(field);
+          setLedgerSpec(specialization);
+        }}
+        isBusy={isTokenVoteBusy}
+        onVote={handleTokenVote}
+      />
+
+      {/* Send to Tools Drawer (Jira, Trello, Notion, Webhook, WhatsApp & Webhook Tester) */}
+      <SendToToolsDrawer
+        open={sendToToolsOpen}
+        onClose={() => setSendToToolsOpen(false)}
+        workspaceId={workspaceId}
+        health={health}
+        projectTitle={
+          activeBriefMeta?.title ||
+          resolvedBrief?.fields.projectTitle ||
+          'Veronica Project Brief'
+        }
+        projectType={
+          intelligence?.projectType || liveAnalysis?.stage2Intent.domain || 'Project Spec'
+        }
+        readinessScore={liveAnalysis?.readiness.total ?? 0}
+        readinessZone={liveAnalysis?.readiness.zone ?? 'BLOCKED'}
+        redactedQuote={liveAnalysis?.analyzedText ?? ''}
+        deliverables={deliverables}
+        blockingItems={liveGateResult?.blockingFoundationalNames ?? []}
+        pendingQuestions={buildUnifiedOpenQuestions({
+          intelligence,
+          triage,
+          answers,
+        }).map((q) => q.question)}
+        signoffUrl={activeSignoffUrl}
+        onToast={showToast}
+        onImportWhatsAppDrafts={handleImportWhatsAppDrafts}
+      />
 
       {/* Toast Notification (positioned cleanly above sticky bar when visible) */}
       {toast && (
@@ -858,26 +2083,42 @@ export default function App() {
           key={toast.id}
           role="status"
           aria-live="polite"
-          className={`fixed right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-lg border px-4 py-3 text-xs font-medium shadow-lg ${
-            liveAnalysis ? 'bottom-20 sm:bottom-16' : 'bottom-5'
+          className={`fixed right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl ${
+            liveAnalysis && isWorkspaceRoute ? 'bottom-32 md:bottom-16' : 'bottom-20 md:bottom-5'
           } ${
             toast.message.startsWith('Copied!')
-              ? 'border-[#10B981]/50 bg-[#0F1D3D] text-[#ECFDF5]'
-              : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#F1F5F9]'
+              ? 'border-[#10B981]/35 bg-[#0F172A] text-white'
+              : 'border-[#2B4C7E] bg-[#0F172A] text-white'
           }`}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" aria-hidden="true" />
-          <span className="leading-snug">{toast.message}</span>
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34D399]" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <span className="leading-snug">{toast.message}</span>
+            {toast.actionLabel && toast.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.onAction;
+                  setToast(null);
+                  fn?.();
+                }}
+                className="ml-2 inline-flex items-center rounded bg-[#FACC15] px-2 py-0.5 text-[11px] font-bold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+              >
+                {toast.actionLabel}
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss notification"
-            className="ml-1 shrink-0 text-[#94A3B8] hover:text-white cursor-pointer"
+            className="ml-1 shrink-0 text-[#CBD5E1] hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

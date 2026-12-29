@@ -83,11 +83,60 @@ export interface ProjectIntelligenceResult {
 }
 
 export interface HealthStatus {
+  ok?: boolean;
+  hasGeminiKey?: boolean;
+  hasResendKey?: boolean;
+  hasSmtp?: boolean;
+  hasFirebaseConfig?: boolean;
+  piiVaultPersistent?: boolean;
+  vaultMode?: 'persistent' | 'ephemeral';
+  hasJiraConfig?: boolean;
+  hasTrelloConfig?: boolean;
+  hasNotionConfig?: boolean;
+  hasWebhookSecret?: boolean;
+  hasWhatsAppWebhook?: boolean;
+  hasServerPdf?: boolean;
   aiConfigured: boolean;
   emailProviderConfigured: boolean;
   emailProviderName: 'resend' | 'smtp' | 'none';
   defaultBuilderEmailMasked: string | null;
   model: string;
+}
+
+export interface TripwireServerResult {
+  engineMode: 'ai' | 'fallback';
+  engineNotice: string | null;
+  modelUsed: string | null;
+  detectedLanguage: string;
+  inputText: string;
+  matches: Array<{
+    id: string;
+    clauseKey: string;
+    category: 'New Scope' | 'Clarification' | 'Contradiction';
+    clause: string;
+    char_start: number;
+    char_end: number;
+    reason: string;
+    impactNote: string;
+    scheduleRisk: 'Low' | 'Medium' | 'High' | 'Critical';
+    costRisk: 'Low' | 'Medium' | 'High' | 'Critical';
+    scopeRisk: 'Low' | 'Medium' | 'High' | 'Critical';
+    suggestedEarsStatement?: string;
+  }>;
+  counts: {
+    newScope: number;
+    clarification: number;
+    contradiction: number;
+  };
+  impact: {
+    schedule: 'Low' | 'Medium' | 'High' | 'Critical';
+    cost: 'Low' | 'Medium' | 'High' | 'Critical';
+    scope: 'Low' | 'Medium' | 'High' | 'Critical';
+    overall: 'Low' | 'Medium' | 'High' | 'Critical';
+    headline: string;
+  };
+  emailReply: string;
+  whatsappReply: string;
 }
 
 export interface SendBuilderEmailPayload {
@@ -810,9 +859,18 @@ export function buildFallbackIntelligence(
     const deliveryQuote = firstMatchingPhrase(redactedText, [/डिलीवरी व्यवस्था/u, /डिलीवरी/u]);
     const bakeryQuote = firstMatchingPhrase(redactedText, [/बेकरी/u]);
 
+    const useMr =
+      questionLanguage.toLowerCase().includes('marathi') ||
+      (questionLanguage === 'Match Input Language' &&
+        /मराठी|हवे|हवी|आहे|असेल|मला|लवकर|तातडीने|आमच्या|तुमचे/u.test(redactedText));
     const useHi =
-      questionLanguage.toLowerCase().includes('hindi') ||
-      questionLanguage === 'Match Input Language';
+      !useMr &&
+      (questionLanguage.toLowerCase().includes('hindi') ||
+        questionLanguage === 'Match Input Language');
+    const hasBakeryUrgency =
+      /\b(asap|urgent|urgently|quickly|fast|immediately|jaldi|lavkar)\b|लवकर|तातडीने|त्वरित|लगेच|जल्दी|तुरंत|फौरन/iu.test(
+        redactedText
+      );
 
     requirements.push(
       makeReq(redactedText, {
@@ -869,15 +927,21 @@ export function buildFallbackIntelligence(
       {
         id: 'dq-bakery-1',
         related_requirement_id: 'req-bakery-delivery',
-        question_text: useHi
+        question_text: useMr
+          ? 'डिलिव्हरी कोणत्या भागात (पिनकोड/किमी अंतर) आणि कोणत्या पद्धतीने करायची आहे?'
+          : useHi
           ? 'डिलीवरी किस क्षेत्र (पिनकोड/किमी दायरा) में और किन डिलीवरी पार्टनर्स से होगी?'
           : 'What delivery radius/pin codes and fulfillment method will you use?',
         question_language: questionLanguage,
-        reason: useHi
+        reason: useMr
+          ? 'यावरून डिलिव्हरी शुल्क आणि चेकआउट पत्त्याची पडताळणी ठरते.'
+          : useHi
           ? 'इससे डिलीवरी चार्ज और चेकआउट पते की जाँच तय होती है।'
           : 'Determines delivery fee calculation and dispatch integration.',
         priority: 'critical_blocker',
-        options: useHi
+        options: useMr
+          ? ['स्वतःचे रायडर (5–10 किमी)', 'थर्ड-पार्टी कुरियर / डिलिव्हरी पार्टनर', 'स्टोअर पिकअप + स्थानिक डिलिव्हरी']
+          : useHi
           ? ['खुद के राइडर (5–10 किमी)', 'थर्ड-पार्टी (Dunzo/Porter/आदि)', 'सिर्फ स्टोर पिकअप + लोकल डिलीवरी']
           : ['Own riders (5–10 km)', 'Third-party courier integration', 'Pickup + scheduled local slots'],
         answer_status: 'pending',
@@ -886,15 +950,21 @@ export function buildFallbackIntelligence(
       {
         id: 'dq-bakery-2',
         related_requirement_id: 'req-bakery-payment',
-        question_text: useHi
+        question_text: useMr
+          ? 'ग्राहकांसाठी कोणते पेमेंट पर्याय सुरू करायचे आहेत?'
+          : useHi
           ? 'ग्राहकों के लिए कौन-से पेमेंट विकल्प चालू करने हैं?'
           : 'Which payment methods should customers use at checkout?',
         question_language: questionLanguage,
-        reason: useHi
+        reason: useMr
+          ? 'कस्टम केक व पेरिशेबल ऑर्डरसाठी पेमेंट नियम व गेटवे सेटअप ठरतो.'
+          : useHi
           ? 'कस्टम केक और पेरिशेबल ऑर्डर के लिए एडवांस पेमेंट नियम जरूरी हैं।'
           : 'Controls order confirmation rules and gateway setup.',
         priority: 'critical_blocker',
-        options: useHi
+        options: useMr
+          ? ['फक्त UPI / ऑनलाइन आगाऊ पेमेंट', 'UPI + कॅश ऑन डिलिव्हरी (COD)', 'कस्टम केकसाठी ५०% आगाऊ रक्कम']
+          : useHi
           ? ['UPI / ऑनलाइन पेमेंट अनिवार्य', 'UPI + कैश ऑन डिलीवरी (COD)', '50% एडवांस कस्टम केक पर']
           : ['UPI / Online prepaid only', 'UPI + Cash on Delivery', '50% advance for custom cakes'],
         answer_status: 'pending',
@@ -903,21 +973,53 @@ export function buildFallbackIntelligence(
       {
         id: 'dq-bakery-3',
         related_requirement_id: 'req-bakery-catalog',
-        question_text: useHi
+        question_text: useMr
+          ? 'मेनूमध्ये कस्टम केक (फोटो/संदेश/वजन) ऑर्डर सुद्धा असतील का?'
+          : useHi
           ? 'क्या मेन्यू में कस्टम केक (फोटो/संदेश/वजन) के ऑर्डर भी शामिल हैं?'
           : 'Will customers place custom cake orders (weight, message, photo reference)?',
         question_language: questionLanguage,
-        reason: useHi
+        reason: useMr
+          ? 'कस्टम केकसाठी वेगळा ऑर्डर फॉर्म आणि तयारीचा वेळ आवश्यक असतो.'
+          : useHi
           ? 'कस्टम केक के लिए अलग ऑर्डर फ़ॉर्म और प्रिपरेशन समय चाहिए।'
           : 'Custom cakes require extra fields and lead-time validation.',
         priority: 'critical_blocker',
-        options: useHi
+        options: useMr
+          ? ['हो — फोटो आणि संदेशासह', 'फक्त ठरलेले मेन्यू आयटम', 'दोन्ही — रेडी + कस्टम ऑर्डर']
+          : useHi
           ? ['हाँ — फोटो और संदेश के साथ', 'सिर्फ तय मेन्यू आइटम', 'दोनों — रेडी + कस्टम ऑर्डर']
           : ['Yes — with photo & message input', 'Standard menu items only', 'Both ready & custom orders'],
         answer_status: 'pending',
         user_answer: null,
       }
     );
+
+    if (hasBakeryUrgency) {
+      questions.push({
+        id: 'dq-bakery-deadline',
+        related_requirement_id: 'req-bakery-order',
+        question_text: useMr
+          ? 'तुम्ही काम लवकर/तातडीने हवे असे म्हटले आहे — नेमकी लॉन्च तारीख किंवा किती आठवड्यांची मुदत आहे?'
+          : useHi
+          ? 'आपने काम जल्दी/तुरंत होने की बात की है — सटीक लॉन्च तारीख या कितने हफ्ते की डेडलाइन है?'
+          : 'You mentioned this is urgent — what concrete target launch date or week count must we hit?',
+        question_language: questionLanguage,
+        reason: useMr
+          ? 'मोजता येणारे वेळापत्रक व कामाची प्राधान्ये ठरवण्यासाठी नेमकी मुदत आवश्यक आहे.'
+          : useHi
+          ? 'सही समय-सीमा और प्राथमिकताएँ तय करने के लिए पक्की डेडलाइन जरूरी है।'
+          : 'Replaces urgent phrasing with a concrete, verifiable launch schedule.',
+        priority: 'critical_blocker',
+        options: useMr
+          ? ['१ आठवडा', '२ आठवडे', '१ महिना']
+          : useHi
+          ? ['1 हफ्ता', '2 हफ्ते', '1 महीना']
+          : ['1 week', '2 weeks', '1 month'],
+        answer_status: 'pending',
+        user_answer: null,
+      });
+    }
   } else if (isDriverSafety) {
     projectType = 'Driver Safety Platform';
     projectDomain = 'Mobility, Fleet & Safety Tech';
@@ -1188,25 +1290,33 @@ export function buildFallbackIntelligence(
     );
   } else {
     // Generic open-ended software/service fallback
+    const langLower = langInfo.language.toLowerCase();
+    const isMr = langLower.includes('marathi') || /आहे|पाहिजे|हवी|हवे|माझ्या|लवकर|वेबसाईट/u.test(redactedText);
+    const isHi = !isMr && (langLower.includes('hindi') || langLower.includes('hinglish') || /चाहिए|बनाना|मुझे|मेरा|जल्दी|वेबसाइट/u.test(redactedText));
+    const useMr = questionLanguage.toLowerCase().includes('marathi') || (questionLanguage === 'Match Input Language' && isMr);
+    const useHi = !useMr && (questionLanguage.toLowerCase().includes('hindi') || (questionLanguage === 'Match Input Language' && isHi));
+    const hasUrgency = /(?:^|[^\p{L}\p{N}])(asap|urgent|urgently|quickly|immediately|fast|jaldi|lavkar|लवकर|तातडीने|त्वरित|लगेच|जल्दी|तुरंत|फटाफट)(?=$|[^\p{L}\p{N}])/iu.test(redactedText);
+
     projectType = 'Web / Software Project';
-    projectDomain = /clinic|dental|hospital|patient/i.test(lower)
+    projectDomain = /clinic|dental|hospital|patient|क्लिनिक|दवाखाना/iu.test(redactedText)
       ? 'Healthcare & Clinic'
-      : /school|education|course|tutor/i.test(lower)
+      : /school|education|course|tutor|शाळा|स्कूल|क्लास/iu.test(redactedText)
       ? 'Education'
-      : /restaurant|cafe|bakery|food/i.test(lower)
+      : /restaurant|cafe|bakery|food|बेकरी|रेस्टॉरंट|रेस्टोरेंट/iu.test(redactedText)
       ? 'Food & Hospitality'
-      : /booking|appointment/i.test(lower)
+      : /booking|appointment|बुकिंग|अपॉइंटमेंट/iu.test(redactedText)
       ? 'Booking & Services'
       : 'General Project';
 
     const coreQuote = firstMatchingPhrase(redactedText, [
-      /website|web app|mobile app|platform|system|portal|dashboard|booking|app/i,
+      /website|web app|mobile app|platform|system|portal|dashboard|booking|app|वेबसाईट|वेबसाइट|अ‍ॅप|ऐप|बुकिंग|सिस्टम/iu,
     ]);
     const deadlineQuote = firstMatchingPhrase(redactedText, [
       /\b\d+\s*(?:weeks?|days?|months?)\b/i,
+      /\d+\s*(?:दिवस|आठवडे|महिने|दिन|हफ्ते|हफ़्ते|महीने)/u,
     ]);
     const budgetQuote = firstMatchingPhrase(redactedText, [
-      /(?:₹|rs\.?|inr|\$|€)\s*[\d,]+(?:\s*(?:k|lakh|lakhs|cr))?/i,
+      /(?:₹|rs\.?|inr|\$|€)\s*[\d,]+(?:\s*(?:k|lakh|lakhs|cr|लाख|हजार|हज़ार))?/iu,
     ]);
 
     requirements.push(
@@ -1227,6 +1337,8 @@ export function buildFallbackIntelligence(
         name: 'Target Delivery Timeline',
         description: deadlineQuote
           ? `Timeline referenced as "${deadlineQuote}".`
+          : hasUrgency
+          ? 'Client indicated urgency — confirm exact calendar deadline or sprint window.'
           : 'Confirm exact calendar deadline or sprint window.',
         priority: 'foundational',
         status: deadlineQuote ? 'confirmed' : 'missing',
@@ -1261,31 +1373,69 @@ export function buildFallbackIntelligence(
       {
         id: 'dq-gen-1',
         related_requirement_id: 'req-gen-scope',
-        question_text: 'What are the 3 most essential user actions or deliverables required at launch?',
+        question_text: useMr
+          ? 'लॉन्चवेळी कोणती ३ मुख्य फीचर्स किंवा कृती अत्यावश्यक आहेत?'
+          : useHi
+          ? 'लॉन्च के समय कौन-से 3 मुख्य फीचर या यूज़र एक्शन सबसे ज़रूरी हैं?'
+          : 'What are the 3 most essential user actions or deliverables required at launch?',
         question_language: questionLanguage,
-        reason: 'Establishes a concrete, testable foundational scope.',
+        reason: useMr
+          ? 'स्पष्ट आणि तपासता येणारी कामाची व्याप्ती ठरवते.'
+          : useHi
+          ? 'इससे साफ़ और जाँचने योग्य कार्य-सीमा तय होती है।'
+          : 'Establishes a concrete, testable foundational scope.',
         priority: 'critical_blocker',
-        options: ['Informational showcase + inquiry form', 'User booking / scheduling workflow', 'Dashboard with accounts & data entry'],
+        options: useMr
+          ? ['माहितीपूर्ण साइट + चौकशी फॉर्म', 'बुकिंग / शेड्युलिंग फ्लो', 'लॉगिन व डॅशबोर्ड']
+          : useHi
+          ? ['जानकारी वेबसाइट + पूछताछ फ़ॉर्म', 'बुकिंग / शेड्यूलिंग फ्लो', 'लॉगिन और डैशबोर्ड']
+          : ['Informational showcase + inquiry form', 'User booking / scheduling workflow', 'Dashboard with accounts & data entry'],
         answer_status: 'pending',
         user_answer: null,
       },
       {
         id: 'dq-gen-2',
         related_requirement_id: 'req-gen-timeline',
-        question_text: 'What concrete target date or week count should this launch hit?',
+        question_text: useMr
+          ? hasUrgency
+            ? 'तुम्ही काम लवकर/तातडीने हवे असे म्हटले आहे — नेमकी लॉन्च तारीख किंवा आठवडे कोणते?'
+            : 'हा प्रोजेक्ट पूर्ण करण्यासाठी नेमकी तारीख किंवा किती आठवडे उपलब्ध आहेत?'
+          : useHi
+          ? hasUrgency
+            ? 'आपने काम जल्दी/तुरंत होने की बात की है — सटीक लॉन्च तारीख या कितने हफ्ते हैं?'
+            : 'इस प्रोजेक्ट की सटीक लॉन्च तारीख या कितने हफ्तों की समय-सीमा है?'
+          : hasUrgency
+          ? 'You mentioned this is urgent — what concrete target date or week count must launch hit?'
+          : 'What concrete target date or week count should this launch hit?',
         question_language: questionLanguage,
-        reason: 'Replaces open-ended urgency with a measurable schedule.',
+        reason: useMr
+          ? 'घाइच्या अंदाजाऐवजी मोजता येणारे वेळापत्रक तयार होते.'
+          : useHi
+          ? 'जल्दबाजी के बजाय सटीक और व्यावहारिक समय-सारणी बनती है।'
+          : 'Replaces open-ended urgency with a measurable schedule.',
         priority: 'critical_blocker',
-        options: ['2 weeks (focused MVP)', '4 weeks (custom build)', 'Flexible 6–8 weeks'],
+        options: useMr
+          ? ['२ आठवडे (MVP)', '४ आठवडे (कस्टम)', '६–८ आठवडे (लवचिक)']
+          : useHi
+          ? ['2 हफ्ते (MVP)', '4 हफ्ते (कस्टम)', '6–8 हफ्ते (लचीला)']
+          : ['2 weeks (focused MVP)', '4 weeks (custom build)', 'Flexible 6–8 weeks'],
         answer_status: 'pending',
         user_answer: null,
       },
       {
         id: 'dq-gen-3',
         related_requirement_id: 'req-gen-budget',
-        question_text: 'What budget range has been approved for this scope?',
+        question_text: useMr
+          ? 'या कामासाठी तुमचे मंजूर बजेट किंवा खर्च मर्यादा काय आहे?'
+          : useHi
+          ? 'इस प्रोजेक्ट के लिए आपका तय बजट या खर्च सीमा क्या है?'
+          : 'What budget range has been approved for this scope?',
         question_language: questionLanguage,
-        reason: 'Prevents over-engineering or mismatched proposals.',
+        reason: useMr
+          ? 'बजेटनुसार योग्य सोल्यूशन आणि फीचर्स ठरवता येतात.'
+          : useHi
+          ? 'बजट के हिसाब से सही स्कोप और प्रस्ताव तय होता है।'
+          : 'Prevents over-engineering or mismatched proposals.',
         priority: 'critical_blocker',
         options: ['₹25,000–₹45,000', '₹45,000–₹90,000', '₹90,000+ / custom quote'],
         answer_status: 'pending',
@@ -1295,16 +1445,16 @@ export function buildFallbackIntelligence(
   }
 
   // Adaptive contextual completeness hints (never blindly forcing web terms on physical projects)
-  const hasBudget = /(?:₹|rs\.?|inr|\$|€|budget\s+\d)\s*[\d,]+/i.test(redactedText);
-  const hasDeadline = /\b\d+\s*(?:days?|weeks?|months?)\b/i.test(redactedText);
-  const hasUsers = /(customers|students|drivers|patients|clients|guests|visitors|employees|team|shoppers|बेकरी|clases)/iu.test(
+  const hasBudget = /(?:₹|rs\.?|inr|\$|€|budget\s+\d)\s*[\d,]+/iu.test(redactedText);
+  const hasDeadline = /\b\d+\s*(?:days?|weeks?|months?)\b|\d+\s*(?:दिवस|आठवडे|महिने|दिन|हफ्ते|हफ़्ते|महीने)/iu.test(redactedText);
+  const hasUsers = /(customers|students|drivers|patients|clients|guests|visitors|employees|team|shoppers|बेकरी|clases|ग्राहक|रुग्ण|मरीज|विद्यार्थी|छात्र)/iu.test(
     redactedText
   );
   const hasOwner = /(supply|provide|owner|architect|contractor|client will)/i.test(redactedText);
   const hasDod = /(acceptance criteria|sign-?off|definition of done|inspection|lighthouse)/i.test(
     redactedText
   );
-  const hasScopeCount = /\b\d+\s*(?:pages?|screens?|sq\.?\s*ft|rooms?|modules?|products?)\b/i.test(
+  const hasScopeCount = /\b\d+\s*(?:pages?|screens?|sq\.?\s*ft|rooms?|modules?|products?)\b|\d+\s*(?:पेज|पेजेस|स्क्रीन|मॉड्यूल)/iu.test(
     redactedText
   );
 
@@ -1512,11 +1662,16 @@ export async function fetchHealthStatus(): Promise<HealthStatus> {
     return (await res.json()) as HealthStatus;
   } catch {
     return {
+      ok: false,
+      hasGeminiKey: false,
+      hasResendKey: false,
+      hasSmtp: false,
+      hasFirebaseConfig: false,
       aiConfigured: false,
       emailProviderConfigured: false,
       emailProviderName: 'none',
       defaultBuilderEmailMasked: null,
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
     };
   }
 }
@@ -1534,7 +1689,7 @@ export async function analyzeProjectWithServer(params: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       },
-      28000
+      52000
     );
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as { error?: string };
@@ -1568,7 +1723,7 @@ export async function reanalyzeAnswersWithServer(params: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       },
-      28000
+      52000
     );
     if (!res.ok) {
       throw new Error(`Server responded ${res.status}`);
@@ -1607,12 +1762,13 @@ export async function reanalyzeAnswersWithServer(params: {
       ...buildFallbackIntelligence(
         params.redactedText,
         params.questionLanguage,
-        'Re-evaluated locally using rule-based fallback.'
+        'AI check could not finish right now. All your saved answers were kept — click Retry to try AI again.'
       ),
       projectType: params.projectType,
       projectDomain: params.projectDomain,
       requirements: updatedReqs,
-      questions: params.questions.filter((q) => q.answer_status !== 'answered'),
+      // Keep answered questions visible, editable, and counted
+      questions: params.questions,
       readinessScore: boosted,
       aiRecommendedStatus: gate.zone,
       blockingFoundationalIds: gate.blockingFoundationalIds,
@@ -1647,6 +1803,35 @@ export async function sendBriefToBuilder(
     throw new Error(data.error || `Email request failed (${res.status})`);
   }
   return data;
+}
+
+export async function analyzeTripwireWithServer(params: {
+  followUpText: string;
+  originalAnalyzedText: string;
+  detectedLanguage: string;
+  piiRedactionEnabled: boolean;
+  brief: {
+    projectTitle: string;
+    includedFeatures: string;
+    technicalConstraints: string;
+    timelineDeadline: string;
+    budget: string;
+  };
+}): Promise<TripwireServerResult> {
+  const res = await fetchWithTimeout(
+    '/api/tripwire/analyze',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    52000
+  );
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Tripwire request failed (${res.status})`);
+  }
+  return (await res.json()) as TripwireServerResult;
 }
 
 /**

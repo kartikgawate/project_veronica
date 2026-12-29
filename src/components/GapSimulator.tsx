@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import {
   detectUrgencyPhrases,
+  evaluateFeaturesForTimeline,
+  extractClientBriefFeatures,
   MANUAL_URGENCY_OPTIONS,
   TIMELINE_ORDER,
   TIMELINE_REALITIES,
@@ -17,6 +19,7 @@ import type { AnalysisResult } from '../types';
 
 interface GapSimulatorProps {
   analysis: AnalysisResult | null;
+  includedFeaturesField?: string;
   selectedTimeline: SimulatorTimelineKey;
   onSelectTimeline: (timeline: SimulatorTimelineKey) => void;
   manualUrgency: string;
@@ -28,6 +31,7 @@ interface GapSimulatorProps {
 
 export function GapSimulator({
   analysis,
+  includedFeaturesField,
   selectedTimeline,
   onSelectTimeline,
   manualUrgency,
@@ -46,7 +50,7 @@ export function GapSimulator({
           Analyze a brief first to simulate expectation gaps
         </h3>
         <p className="mt-2 max-w-[58ch] text-xs leading-relaxed text-[#94A3B8]">
-          The Expectation Gap Simulator pulls vague urgency wording and domain context directly from your analyzed client brief to contrast implied expectations against realistic delivery timelines.
+          The Expectation Gap Simulator pulls urgency wording and requested features directly from your analyzed client brief to compare implied expectations against realistic delivery timelines.
         </p>
         <button
           type="button"
@@ -65,7 +69,14 @@ export function GapSimulator({
     detectedUrgency.length > 0 ? detectedUrgency[0] : manualUrgency || 'ASAP';
   const reality = TIMELINE_REALITIES[selectedTimeline];
   const domain = analysis.stage2Intent.domain;
-  const alignmentClause = reality.getAlignmentClause(domain, activeUrgencyPhrase);
+  const briefFeatures = extractClientBriefFeatures(analysis, includedFeaturesField);
+  const featureEvaluations = evaluateFeaturesForTimeline(briefFeatures, selectedTimeline);
+  const includedCount = featureEvaluations.filter((f) => f.included).length;
+  const alignmentClause = reality.getAlignmentClause(
+    domain,
+    activeUrgencyPhrase,
+    featureEvaluations.filter((f) => f.included).map((f) => f.feature)
+  );
   const alreadyInsertedCurrent = lastInsertedTimeline === selectedTimeline;
 
   return (
@@ -75,26 +86,26 @@ export function GapSimulator({
     >
       {/* Header & Detected Urgency Context */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Scale className="h-4 w-4 text-[#38BDF8]" aria-hidden="true" />
+            <Scale className="h-4 w-4 shrink-0 text-[#38BDF8]" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-[#F1F5F9]">
               Expectation Gap Simulator
             </h3>
           </div>
-          <p className="mt-1 text-xs text-[#94A3B8]">
-            Contrast implied client speed expectations against realistic engineering delivery windows for{' '}
-            <strong className="font-semibold text-[#E2E8F0]">{domain}</strong>.
+          <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
+            Compare client speed expectations against realistic delivery windows using only the features requested in your{' '}
+            <strong className="font-semibold text-[#F1F5F9]">{domain}</strong> brief.
           </p>
         </div>
 
-        <span className="inline-flex items-center rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-1 font-mono text-[11px] font-medium text-[#7DD3FC] whitespace-nowrap shrink-0">
+        <span className="inline-flex items-center self-start rounded-md border border-[#38BDF8]/40 bg-[#09142B] px-2.5 py-1 font-mono text-[11px] font-medium text-[#38BDF8] whitespace-nowrap shrink-0">
           {domain}
         </span>
       </div>
 
       {/* Urgency Phrase Source */}
-      <div className="rounded-lg bg-[#09142B] p-4">
+      <div className="rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4">
         {detectedUrgency.length > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -104,14 +115,14 @@ export function GapSimulator({
               {detectedUrgency.map((term) => (
                 <span
                   key={term}
-                  className="inline-flex items-center rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FCD34D]"
+                  className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FCD34D]"
                 >
                   “{term}”
                 </span>
               ))}
             </div>
             <span className="font-mono text-[11px] text-[#34D399]">
-              Auto-pulled from active brief
+              Auto-pulled from brief
             </span>
           </div>
         ) : (
@@ -129,8 +140,8 @@ export function GapSimulator({
                     onClick={() => onManualUrgencyChange(phrase)}
                     className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                       isSelected
-                        ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#FCD34D]'
-                        : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+                        ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#FCD34D]'
+                        : 'border-[#1E3A5F] bg-[#0F1D3D] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
                     }`}
                   >
                     {phrase}
@@ -159,8 +170,8 @@ export function GapSimulator({
                 onClick={() => onSelectTimeline(key)}
                 className={`flex flex-col items-start rounded-lg border p-3.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                   isActive
-                    ? 'border-[#2563EB] bg-[#2563EB]/20 text-white ring-1 ring-[#38BDF8]/60'
-                    : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8]/50'
+                    ? 'border-[#38BDF8] bg-[#2563EB]/20 text-[#F1F5F9] ring-1 ring-[#38BDF8]'
+                    : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8]/70'
                 }`}
               >
                 <span className="font-mono text-sm font-bold text-[#F1F5F9]">
@@ -175,15 +186,61 @@ export function GapSimulator({
         </div>
       </div>
 
+      {/* Brief Feature Inclusion Matrix */}
+      <div className="rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-[#F1F5F9]">
+            Requested Brief Features for {reality.label}
+          </p>
+          <span className="font-mono text-[11px] text-[#38BDF8] tabular-nums">
+            {includedCount}/{featureEvaluations.length} included
+          </span>
+        </div>
+
+        {featureEvaluations.length === 0 ? (
+          <p className="mt-2 text-xs text-[#94A3B8]">
+            No specific features were detected in the brief yet. Add them in Included Features to see timeline fit.
+          </p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {featureEvaluations.map((item) => (
+              <li
+                key={item.feature}
+                className="flex flex-col gap-1 rounded-md border border-[#1E3A5F] bg-[#0F1D3D] px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#F1F5F9]">{item.feature}</p>
+                  <p className="text-[11px] text-[#94A3B8]">{item.note}</p>
+                </div>
+                <span
+                  className={`inline-flex self-start items-center rounded border px-2 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap shrink-0 sm:self-center ${
+                    item.included
+                      ? 'border-[#34D399]/40 bg-[#34D399]/10 text-[#34D399]'
+                      : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
+                  }`}
+                >
+                  {item.included ? 'Included' : 'Later Phase'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <p className="mt-3 rounded border border-[#1E3A5F] bg-[#0F1D3D]/60 px-3 py-2 text-[11px] text-[#94A3B8]">
+          <strong className="font-semibold text-[#CBD5E1]">Optional:</strong>{' '}
+          {reality.optionalExtrasNote.replace(/^Optional\s*\([^)]*\):\s*/i, '')} (only if you ask for them later).
+        </p>
+      </div>
+
       {/* Side-by-Side Comparison: Path A vs Path B */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Path A — Client Expectation */}
-        <article className="flex flex-col rounded-xl border border-[#F59E0B]/45 bg-[#09142B] p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2 border-b border-[#1E3A5F] pb-3">
+        <article className="flex flex-col rounded-xl border border-[#F59E0B]/40 bg-[#09142B] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E3A5F] pb-3">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+              <AlertTriangle className="h-4 w-4 text-[#FCD34D]" aria-hidden="true" />
               <h4 className="text-xs font-semibold text-[#FCD34D]">
-                Path A — Client Expectation
+                Path A — Client Expectation ({reality.label})
               </h4>
             </div>
             <span className="font-mono text-[10px] text-[#FDA4AF]">
@@ -194,7 +251,7 @@ export function GapSimulator({
           <dl className="mt-3.5 space-y-3 text-xs">
             <div>
               <dt className="font-medium text-[#94A3B8]">Deliverable Scope</dt>
-              <dd className="mt-0.5 leading-relaxed text-[#E2E8F0]">
+              <dd className="mt-0.5 leading-relaxed text-[#CBD5E1]">
                 {reality.clientExpectation.deliverableScope}
               </dd>
             </div>
@@ -212,7 +269,7 @@ export function GapSimulator({
             </div>
             <div>
               <dt className="font-medium text-[#94A3B8]">Revision Allowance</dt>
-              <dd className="mt-0.5 text-[#E2E8F0]">
+              <dd className="mt-0.5 text-[#F1F5F9]">
                 {reality.clientExpectation.revisionAllowance}
               </dd>
             </div>
@@ -226,10 +283,10 @@ export function GapSimulator({
         </article>
 
         {/* Path B — Realistic Delivery Scope */}
-        <article className="flex flex-col rounded-xl border border-[#10B981]/45 bg-[#09142B] p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2 border-b border-[#1E3A5F] pb-3">
+        <article className="flex flex-col rounded-xl border border-[#34D399]/40 bg-[#09142B] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E3A5F] pb-3">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+              <CheckCircle2 className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
               <h4 className="text-xs font-semibold text-[#34D399]">
                 Path B — Realistic Delivery Scope
               </h4>
@@ -260,15 +317,15 @@ export function GapSimulator({
             </div>
             <div>
               <dt className="font-medium text-[#94A3B8]">Revision Allowance</dt>
-              <dd className="mt-0.5 text-[#E2E8F0]">
+              <dd className="mt-0.5 text-[#F1F5F9]">
                 {reality.revisionAllowance}
               </dd>
             </div>
             <div className="border-t border-[#1E3A5F] pt-3">
-              <dt className="font-medium text-[#7DD3FC]">
+              <dt className="font-medium text-[#38BDF8]">
                 Recommended Alignment Clause
               </dt>
-              <dd className="mt-1 rounded-md border border-[#38BDF8]/30 bg-[#0F1D3D] p-2.5 leading-relaxed text-[#E2E8F0]">
+              <dd className="mt-1 rounded-md border border-[#38BDF8]/30 bg-[#0F1D3D] p-2.5 leading-relaxed text-[#F1F5F9]">
                 {alignmentClause}
               </dd>
             </div>
@@ -278,12 +335,12 @@ export function GapSimulator({
 
       {/* Insert Action Bar */}
       <div className="flex flex-col gap-3 rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs text-[#CBD5E1]">
+        <div className="min-w-0 text-xs text-[#CBD5E1]">
           <p className="font-medium text-[#F1F5F9]">
-            Lock <span className="font-mono text-[#7DD3FC]">{reality.label}</span> into Editable Project Brief
+            Lock <span className="font-mono text-[#38BDF8]">{reality.label}</span> into Editable Project Brief
           </p>
           <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-            Updates <span className="font-mono">Timeline / Deadline</span> and appends exclusions to <span className="font-mono">Out of Scope</span> without erasing existing notes.
+            Updates <span className="font-mono">Timeline / Deadline</span> and appends phase notes to <span className="font-mono">Out of Scope</span> without erasing existing text.
           </p>
         </div>
 
@@ -292,7 +349,7 @@ export function GapSimulator({
           onClick={() => onInsertTimelineIntoBrief(selectedTimeline)}
           className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
             alreadyInsertedCurrent
-              ? 'bg-[#10B981] text-[#060D1F] hover:bg-[#34D399]'
+              ? 'bg-[#047857] text-white hover:bg-[#065F46]'
               : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
           }`}
         >

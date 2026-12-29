@@ -1,3 +1,4 @@
+import { isUndecidedAnswer } from './analyzer';
 import type {
   AnalysisResult,
   ReadinessDimensionKey,
@@ -111,8 +112,17 @@ export function buildTriageSnapshot(
   const text = analysis.analyzedText;
   const resolveAnswer = (qId: string): string | undefined => {
     const val = (answers[qId] ?? '').trim();
-    return val.length > 0 ? val : undefined;
+    if (val.length === 0 || isUndecidedAnswer(val)) return undefined;
+    return val;
   };
+
+  const langLower = analysis.stage1Language.language.toLowerCase();
+  const isMarathi = langLower.includes('marathi');
+  const isHindi = !isMarathi && (langLower.includes('hindi') || langLower.includes('hinglish'));
+  const hasUrgencyCue =
+    /(?:^|[^\p{L}\p{N}])(asap|urgent|urgently|quickly|immediately|fast|jaldi|lavkar|लवकर|तातडीने|त्वरित|लगेच|जल्दी|तुरंत|फटाफट)(?=$|[^\p{L}\p{N}])/iu.test(
+      text
+    );
 
   // Detect base presence of the 6 critical elements
   const basePages = hasPagesOrScreensEvidence(text);
@@ -296,6 +306,52 @@ export function buildTriageSnapshot(
       briefField: vt.risk === 'high' ? 'Deadline / SLA' : 'Design & UX Criteria',
     });
 
+    const lowerTerm = vt.term.toLowerCase();
+    const isUrgentTerm = [
+      'quickly',
+      'asap',
+      'urgent',
+      'urgently',
+      'immediately',
+      'jaldi',
+      'lavkar',
+      'लवकर',
+      'तातडीने',
+      'त्वरित',
+      'लगेच',
+      'जल्दी',
+      'तुरंत',
+    ].includes(lowerTerm);
+    const isSimpleTerm = ['simple', 'साधी', 'साधे', 'सरळ', 'आसान', 'सिंपल'].includes(lowerTerm);
+
+    const vagueQuestion = isMarathi
+      ? isUrgentTerm
+        ? `तुम्ही “${vt.term}” असे म्हटले आहे — काम पूर्ण करण्याची नेमकी तारीख किंवा आठवडे कोणते?`
+        : `“${vt.term}” ऐवजी नेमके मोजता येणारे लक्ष्य काय असेल?`
+      : isHindi
+      ? isUrgentTerm
+        ? `आपने “${vt.term}” लिखा है — प्रोजेक्ट पूरा करने की सटीक तारीख या समय-सीमा क्या है?`
+        : `“${vt.term}” के बदले सटीक और मापने योग्य लक्ष्य क्या होगा?`
+      : `What measurable target replaces the vague term “${vt.term}”?`;
+
+    const vagueOptions = isMarathi
+      ? isUrgentTerm
+        ? ['२ आठवड्यात MVP लॉन्च', '३ आठवड्यांत टप्प्याटप्प्याने', '३० दिवसांत लवचिक']
+        : isSimpleTerm
+        ? ['फक्त ४ मुख्य पेजेस', 'सोपा एक-पायरी फ्लो', 'v1 मध्ये अ‍ॅडमिन लॉगिन नाही']
+        : ['२ डिझाइन संदर्भ लिंक्स', 'साधे स्वच्छ लेआउट', 'मोबाइल-फर्स्ट थीम']
+      : isHindi
+      ? isUrgentTerm
+        ? ['2 हफ्तों में MVP लॉन्च', '3 हफ्तों में चरणबद्ध डिलीवरी', '30 दिन का लचीला लक्ष्य']
+        : isSimpleTerm
+        ? ['सिर्फ 4 मुख्य स्क्रीन', 'सिंगल-स्टेप ऑर्डर/बुकिंग फ्लो', 'v1 में एडमिन लॉगिन नहीं']
+        : ['2 विज़ुअल रेफरेंस लिंक', 'साफ़ और सरल लेआउट', 'मोबाइल-फर्स्ट थीम']
+      : isUrgentTerm
+      ? ['Launch MVP within 2 weeks', 'Phased delivery in 3 weeks', 'Flexible 30-day target']
+      : isSimpleTerm
+      ? ['Up to 4 core screens only', 'Single-step order flow', 'No admin login in v1']
+      : ['2 visual reference links attached', 'Minimal editorial dark layout', 'Clean high-contrast clinic theme'];
+
     questions.push({
       id: qId,
       priority,
@@ -306,16 +362,17 @@ export function buildTriageSnapshot(
       briefField: vt.risk === 'high' ? 'Schedule / SLA' : 'Visual & Scope Criteria',
       dimension: 'resolvedAmbiguities',
       pointsValue: 5,
-      question: `What measurable target replaces the vague term “${vt.term}”?`,
-      whyItMatters: vt.impact,
-      quickOptions:
-        vt.term.toLowerCase() === 'quickly' ||
-        vt.term.toLowerCase() === 'asap' ||
-        vt.term.toLowerCase() === 'urgent'
-          ? ['Launch MVP within 2 weeks', 'Phased delivery in 3 weeks', 'Flexible 30-day target']
-          : vt.term.toLowerCase() === 'simple'
-          ? ['Up to 4 core screens only', 'Single-step order flow', 'No admin login in v1']
-          : ['2 visual reference links attached', 'Minimal editorial dark layout', 'Clean high-contrast clinic theme'],
+      question: vagueQuestion,
+      whyItMatters: isMarathi
+        ? isUrgentTerm
+          ? 'घाइच्या शब्दाऐवजी ठोस तारीख ठरवल्यास काम वेळेवर आणि तणावाशिवाय पूर्ण होते.'
+          : vt.impact
+        : isHindi
+        ? isUrgentTerm
+          ? 'जल्दबाजी वाले शब्दों की जगह सटीक तारीख तय करने से डिलीवरी समय पर होती है।'
+          : vt.impact
+        : vt.impact,
+      quickOptions: vagueOptions,
       linkedSpanId: vt.id,
       linkedOffset: { char_start: vt.char_start, char_end: vt.char_end, term: vt.term },
       resolvedAnswer: ans,
@@ -395,9 +452,21 @@ export function buildTriageSnapshot(
     'Pages/Screens',
     'coreFeatures',
     8,
-    'How many exact pages or screens are required in the initial release?',
-    'Exact page/screen count directly drives UI, routing, and QA effort.',
-    ['5 pages (Home, About, Menu/Services, Gallery, Contact)', '4 core app screens (Catalog, Cart, Checkout, Track)', 'Single high-converting landing page']
+    isMarathi
+      ? 'पहिल्या रिलीझमध्ये नेमकी किती पेजेस किंवा स्क्रीन हवी आहेत?'
+      : isHindi
+      ? 'पहले रिलीज़ में सटीक कितने पेज या स्क्रीन चाहिए?'
+      : 'How many exact pages or screens are required in the initial release?',
+    isMarathi
+      ? 'पेजेस/स्क्रीनच्या संख्येवरून डिझाइन, डेव्हलपमेंट आणि टेस्टिंगचा वेळ ठरतो.'
+      : isHindi
+      ? 'पेज या स्क्रीन की संख्या से डिज़ाइन और डेवलपमेंट का समय तय होता है।'
+      : 'Exact page/screen count directly drives UI, routing, and QA effort.',
+    isMarathi
+      ? ['५ पेजेस (होम, अबाउट, सेवा, गॅलरी, संपर्क)', '४ मुख्य अ‍ॅप स्क्रीन', 'एक सिंगल लँडिंग पेज']
+      : isHindi
+      ? ['5 पेज (होम, अबाउट, सर्विस, गैलरी, कॉन्टैक्ट)', '4 मुख्य ऐप स्क्रीन', 'सिर्फ 1 लैंडिंग पेज']
+      : ['5 pages (Home, About, Menu/Services, Gallery, Contact)', '4 core app screens (Catalog, Cart, Checkout, Track)', 'Single high-converting landing page']
   );
 
   addCriticalMissing(
@@ -407,8 +476,16 @@ export function buildTriageSnapshot(
     'Budget',
     'timelineBudget',
     8,
-    'What is the approved budget ceiling or range for this project?',
-    'Commercial boundaries determine build depth and third-party services.',
+    isMarathi
+      ? 'या प्रोजेक्टसाठी तुमचे मंजूर बजेट किंवा खर्च मर्यादा काय आहे?'
+      : isHindi
+      ? 'इस प्रोजेक्ट के लिए आपका तय बजट या अधिकतम सीमा क्या है?'
+      : 'What is the approved budget ceiling or range for this project?',
+    isMarathi
+      ? 'बजेटनुसार फीचर्स, डिझाइन आणि थर्ड-पार्टी टूल्सची निवड ठरते.'
+      : isHindi
+      ? 'बजट के आधार पर फीचर्स और थर्ड-पार्टी सेवाओं का दायरा तय होता है।'
+      : 'Commercial boundaries determine build depth and third-party services.',
     ['₹25,000–₹35,000', '₹35,000–₹60,000', '₹60,000–₹1,00,000']
   );
 
@@ -419,9 +496,27 @@ export function buildTriageSnapshot(
     'Deadline',
     'timelineBudget',
     7,
-    'What is the exact launch deadline or delivery window in weeks?',
-    'Fixes sprint pacing and prevents open-ended urgency expectations.',
-    ['2 weeks (MVP)', '3 weeks', '4–6 weeks']
+    isMarathi
+      ? hasUrgencyCue
+        ? 'तुम्ही काम लवकर/तातडीने हवे असे म्हटले आहे — नेमकी लॉन्च तारीख किंवा आठवडे कोणते?'
+        : 'या प्रोजेक्टसाठी नेमकी लॉन्च तारीख किंवा कामाचा कालावधी (आठवडे) किती आहे?'
+      : isHindi
+      ? hasUrgencyCue
+        ? 'आपने काम जल्दी/तुरंत होने को कहा है — सटीक लॉन्च तारीख या कितने हफ्ते हैं?'
+        : 'इस प्रोजेक्ट की सटीक लॉन्च तारीख या समय-सीमा (हफ्तों में) क्या है?'
+      : hasUrgencyCue
+      ? 'You marked this as urgent — what exact launch deadline or delivery window applies?'
+      : 'What is the exact launch deadline or delivery window in weeks?',
+    isMarathi
+      ? 'ठोस तारीख ठरवल्यास काम योग्य गतीने होते आणि नंतरच्या अडचणी टळतात.'
+      : isHindi
+      ? 'तय समय-सीमा से काम सही गति से होता है और देरी की आशंका कम रहती है।'
+      : 'Fixes sprint pacing and prevents open-ended urgency expectations.',
+    isMarathi
+      ? ['२ आठवडे (MVP)', '३ आठवडे', '४–६ आठवडे']
+      : isHindi
+      ? ['2 हफ्ते (MVP)', '3 हफ्ते', '4–6 हफ्ते']
+      : ['2 weeks (MVP)', '3 weeks', '4–6 weeks']
   );
 
   addCriticalMissing(
@@ -431,9 +526,21 @@ export function buildTriageSnapshot(
     'Content Owner',
     'coreFeatures',
     3,
-    'Who will supply the final logo, photos, and text copy before build?',
-    'Missing client assets are the #1 cause of launch delays.',
-    ['Client supplies logo, photos & copy', 'Client supplies logo; developer drafts copy', 'Stock media + new logo required']
+    isMarathi
+      ? 'अंतिम लोगो, फोटो आणि मजकूर (copy) काम सुरू होण्यापूर्वी कोण देईल?'
+      : isHindi
+      ? 'फाइनल लोगो, फोटो और टेक्स्ट कंटेंट काम शुरू होने से पहले कौन देगा?'
+      : 'Who will supply the final logo, photos, and text copy before build?',
+    isMarathi
+      ? 'वेळेवर कंटेंट न मिळणे हे लॉन्चला उशीर होण्याचे मुख्य कारण आहे.'
+      : isHindi
+      ? 'कंटेंट देर से मिलना लॉन्च में देरी का सबसे बड़ा कारण होता है।'
+      : 'Missing client assets are the #1 cause of launch delays.',
+    isMarathi
+      ? ['क्लायंट लोगो, फोटो व मजकूर देईल', 'क्लायंट लोगो देईल; डेव्हलपर मजकूर लिहील', 'स्टॉक फोटो + नवीन लोगो आवश्यक']
+      : isHindi
+      ? ['क्लाइंट लोगो, फोटो और टेक्स्ट देगा', 'क्लाइंट लोगो देगा; डेवलपर टेक्स्ट लिखेगा', 'स्टॉक फोटो + नया लोगो चाहिए']
+      : ['Client supplies logo, photos & copy', 'Client supplies logo; developer drafts copy', 'Stock media + new logo required']
   );
 
   addCriticalMissing(
@@ -443,9 +550,21 @@ export function buildTriageSnapshot(
     'Target Users',
     'targetUsers',
     12,
-    'Who are the primary end users and what key action should they complete?',
-    'Shapes layout hierarchy, language tone, and conversion flow.',
-    ['Local walk-in customers booking visits', 'Mobile shoppers placing repeat orders', 'B2B leads requesting quotes']
+    isMarathi
+      ? 'मुख्य ग्राहक/वापरकर्ते कोण आहेत आणि त्यांनी येथे नेमकी कोणती कृती करावी?'
+      : isHindi
+      ? 'मुख्य यूज़र/ग्राहक कौन हैं और उन्हें यहाँ मुख्य रूप से क्या करना होगा?'
+      : 'Who are the primary end users and what key action should they complete?',
+    isMarathi
+      ? 'वापरकर्त्यांनुसार पेजची मांडणी, भाषा आणि बटणे ठरवली जातात.'
+      : isHindi
+      ? 'यूज़र के अनुसार लेआउट, भाषा और मुख्य फ्लो तैयार होता है।'
+      : 'Shapes layout hierarchy, language tone, and conversion flow.',
+    isMarathi
+      ? ['स्थानिक ग्राहक बुकिंगसाठी', 'मोबाइलवर ऑनलाइन ऑर्डर देणारे', 'B2B कोटेशन मागणारे ग्राहक']
+      : isHindi
+      ? ['स्थानीय ग्राहक बुकिंग के लिए', 'मोबाइल से ऑनलाइन ऑर्डर करने वाले', 'B2B कोटेशन माँगने वाले ग्राहक']
+      : ['Local walk-in customers booking visits', 'Mobile shoppers placing repeat orders', 'B2B leads requesting quotes']
   );
 
   addCriticalMissing(
@@ -455,9 +574,21 @@ export function buildTriageSnapshot(
     'Definition of Done',
     'resolvedAmbiguities',
     4,
-    'What acceptance criteria confirm the build is ready for handover?',
-    'Prevents endless post-launch revision loops.',
-    ['Mobile tested + live deploy + client sign-off', 'Core user flow verified on Chrome & Safari', 'Lighthouse 90+ & zero console errors']
+    isMarathi
+      ? 'काम पूर्ण झाले आणि हस्तांतरणासाठी तयार आहे हे कोणत्या निकषांवरून ठरवायचे?'
+      : isHindi
+      ? 'किन मानकों पर तय होगा कि प्रोजेक्ट पूरा और हैंडओवर के लिए तैयार है?'
+      : 'What acceptance criteria confirm the build is ready for handover?',
+    isMarathi
+      ? 'स्पष्ट निकष असतील तर अनावश्यक बदल आणि वाद टळतात.'
+      : isHindi
+      ? 'स्पष्ट स्वीकृति मानकों से बार-बार के बदलाव और विवाद नहीं होते।'
+      : 'Prevents endless post-launch revision loops.',
+    isMarathi
+      ? ['मोबाइल टेस्ट + लाइव्ह डिप्लॉय + क्लायंट मंजुरी', 'Chrome व Safari वर मुख्य फ्लो तपासणी', 'वेगवान लोड आणि झिरो त्रुटी']
+      : isHindi
+      ? ['मोबाइल टेस्ट + लाइव डिप्लॉय + क्लाइंट मंजूरी', 'Chrome और Safari पर मुख्य फ्लो जाँच', 'तेज़ लोड और ज़ीरो कंसोल एरर']
+      : ['Mobile tested + live deploy + client sign-off', 'Core user flow verified on Chrome & Safari', 'Lighthouse 90+ & zero console errors']
   );
 
   // Missing Tech Stack / Platform (Critical if none stated)
@@ -710,14 +841,16 @@ export function computeCombinedReadiness(
   };
 
   for (const q of triage.questions) {
-    if ((answers[q.id] ?? '').trim().length > 0) {
+    const val = (answers[q.id] ?? '').trim();
+    if (val.length > 0 && !isUndecidedAnswer(val)) {
       bonusByDim[q.dimension] += q.pointsValue;
     }
   }
 
   // Also include any Step 1 questions if answered via Step 1 ClarificationQA
   for (const q of analysis.stage4Clarification.questions) {
-    if ((answers[q.id] ?? '').trim().length > 0) {
+    const val = (answers[q.id] ?? '').trim();
+    if (val.length > 0 && !isUndecidedAnswer(val)) {
       bonusByDim[q.dimension] += q.pointsValue;
     }
   }
@@ -739,14 +872,18 @@ export function computeCombinedReadiness(
     breakdown.reduce((sum, i) => sum + i.score, 0)
   );
 
+  const missingCriticalCount = triage.activeMissingPills.length;
   let zone: ReadinessResult['zone'] = 'BLOCKED';
   let gateLabel = 'BLOCKED — Targeted Clarification Required';
-  if (total >= 80) {
+  if (total >= 80 && missingCriticalCount === 0) {
     zone = 'READY';
     gateLabel = 'READY — Builder-Ready Spec Unlocked';
   } else if (total >= 60) {
     zone = 'CAUTION';
-    gateLabel = 'CAUTION — Explicit Assumptions Flagged';
+    gateLabel =
+      total >= 80 && missingCriticalCount > 0
+        ? `CAUTION — Blocked from READY (${missingCriticalCount} core item${missingCriticalCount === 1 ? '' : 's'} undecided)`
+        : 'CAUTION — Explicit Assumptions Flagged';
   }
 
   return {

@@ -12,7 +12,7 @@ const ZONE_META = {
     color: '#F43F5E',
     textClass: 'text-[#FDA4AF]',
     barClass: 'bg-[#F43F5E]',
-    bgClass: 'bg-[#F43F5E]/10 border-[#F43F5E]/35',
+    bgClass: 'bg-[#881337]/35 border-[#F43F5E]/40',
     shortLabel: 'BLOCKED',
     Icon: OctagonAlert,
   },
@@ -20,7 +20,7 @@ const ZONE_META = {
     color: '#F59E0B',
     textClass: 'text-[#FCD34D]',
     barClass: 'bg-[#F59E0B]',
-    bgClass: 'bg-[#F59E0B]/10 border-[#F59E0B]/35',
+    bgClass: 'bg-[#78350F]/35 border-[#F59E0B]/40',
     shortLabel: 'CAUTION',
     Icon: AlertTriangle,
   },
@@ -28,7 +28,7 @@ const ZONE_META = {
     color: '#10B981',
     textClass: 'text-[#34D399]',
     barClass: 'bg-[#10B981]',
-    bgClass: 'bg-[#10B981]/10 border-[#10B981]/35',
+    bgClass: 'bg-[#064E3B]/40 border-[#10B981]/35',
     shortLabel: 'READY',
     Icon: CheckCircle2,
   },
@@ -128,7 +128,7 @@ export function ReadinessGate({
       {blockingFoundationalNames.length > 0 && (
         <div
           role="alert"
-          className="mt-4 flex items-start gap-2 rounded-lg border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3.5 py-2.5 text-xs text-[#FDA4AF]"
+          className="mt-4 flex items-start gap-2 rounded-lg border border-[#F43F5E]/40 bg-[#881337]/35 px-3.5 py-2.5 text-xs text-[#FDA4AF]"
         >
           <OctagonAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <div>
@@ -197,7 +197,7 @@ export function ReadinessGate({
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              <p className="text-[11px] text-[#94A3B8] truncate" title={item.evidenceNote}>
+              <p className="text-[11px] leading-snug text-[#94A3B8] break-words" title={item.evidenceNote}>
                 {item.evidenceNote}
               </p>
             </div>

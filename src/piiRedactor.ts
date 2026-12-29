@@ -76,7 +76,7 @@ export function redactPii(input: string): PiiRedactionResult {
     replacements.some((r) => start < r.end && end > r.start);
 
   // 1. Emails (Unicode-safe boundary check so emails next to Devanagari/CJK/Arabic punctuation match)
-  const emailRegex = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])/gu;
+  const emailRegex = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/gu;
   for (const match of input.matchAll(emailRegex)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
@@ -169,3 +169,125 @@ export function redactPii(input: string): PiiRedactionResult {
     matches,
   };
 }
+
+export interface PiiVaultMapping {
+  token: string;
+  value: string;
+  type: 'phone' | 'email' | 'account';
+}
+
+export interface PiiTokenizationResult {
+  tokenizedText: string;
+  mappings: PiiVaultMapping[];
+  totalTokenized: number;
+  counts: {
+    phones: number;
+    emails: number;
+    accounts: number;
+  };
+}
+
+/**
+ * Replaces raw emails, 12-16 digit card/account numbers, and phone numbers with
+ * opaque numbered tokens ([EMAIL_1], [PHONE_1], [ACCOUNT_1]) BEFORE text is
+ * sent to Gemini or stored in Firestore. Returns the mapping strictly for
+ * immediate one-time upload to POST /api/pii-vault/store.
+ */
+export function tokenizePiiForVault(input: string): PiiTokenizationResult {
+  if (!input) {
+    return {
+      tokenizedText: '',
+      mappings: [],
+      totalTokenized: 0,
+      counts: { phones: 0, emails: 0, accounts: 0 },
+    };
+  }
+
+  const rawMatches: Array<{
+    start: number;
+    end: number;
+    type: 'phone' | 'email' | 'account';
+    value: string;
+  }> = [];
+
+  const overlapsExisting = (start: number, end: number): boolean =>
+    rawMatches.some((r) => start < r.end && end > r.start);
+
+  const emailRegex =
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/gu;
+  for (const match of input.matchAll(emailRegex)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (!overlapsExisting(start, end)) {
+      rawMatches.push({ start, end, type: 'email', value: match[0] });
+    }
+  }
+
+  const accountRegex = /(?<![0-9])[0-9](?:[ -]?[0-9]){11,15}(?![0-9])/gu;
+  for (const match of input.matchAll(accountRegex)) {
+    const raw = match[0];
+    const start = match.index ?? 0;
+    const end = start + raw.length;
+    const digitCount = raw.replace(/\D/g, '').length;
+    if (digitCount < 12 || digitCount > 16) continue;
+    const charBefore = start > 0 ? input[start - 1] : '';
+    if (charBefore === '+' && digitCount <= 13) continue;
+    if (!overlapsExisting(start, end)) {
+      rawMatches.push({ start, end, type: 'account', value: raw });
+    }
+  }
+
+  const phoneRegex =
+    /(?:\+91[\s.-]?[6-9]\d{4}[\s.-]?\d{5}|\+91[\s.-]?[6-9]\d{9}|\+\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}|(?<![0-9₹$€£¥,.])[6-9]\d{4}[\s-]\d{5}(?![0-9])|(?<![0-9₹$€£¥,.])[6-9]\d{9}(?![0-9])|(?<![0-9₹$€£¥,.])\d{3}[\s.-]\d{3}[\s.-]\d{4}(?![0-9]))/gu;
+  for (const match of input.matchAll(phoneRegex)) {
+    const raw = match[0];
+    const start = match.index ?? 0;
+    const end = start + raw.length;
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 13) continue;
+    if (!overlapsExisting(start, end)) {
+      rawMatches.push({ start, end, type: 'phone', value: raw });
+    }
+  }
+
+  rawMatches.sort((a, b) => a.start - b.start);
+
+  const counts = { phones: 0, emails: 0, accounts: 0 };
+  const mappings: PiiVaultMapping[] = [];
+  const valueToToken = new Map<string, string>();
+
+  let cursor = 0;
+  let tokenizedText = '';
+
+  for (const item of rawMatches) {
+    tokenizedText += input.slice(cursor, item.start);
+    const cacheKey = `${item.type}:${item.value}`;
+    let token = valueToToken.get(cacheKey);
+    if (!token) {
+      if (item.type === 'phone') {
+        counts.phones += 1;
+        token = `[PHONE_${counts.phones}]`;
+      } else if (item.type === 'email') {
+        counts.emails += 1;
+        token = `[EMAIL_${counts.emails}]`;
+      } else {
+        counts.accounts += 1;
+        token = `[ACCOUNT_${counts.accounts}]`;
+      }
+      valueToToken.set(cacheKey, token);
+      mappings.push({ token, value: item.value, type: item.type });
+    }
+    tokenizedText += token;
+    cursor = item.end;
+  }
+
+  tokenizedText += input.slice(cursor);
+
+  return {
+    tokenizedText,
+    mappings,
+    totalTokenized: mappings.length,
+    counts,
+  };
+}
+

@@ -31,17 +31,17 @@ const EARS_OPTIONS: EarsPattern[] = ['SHALL', 'WHEN', 'WHILE', 'IF-THEN', 'WHERE
 const PRIORITY_OPTIONS: TriagePriority[] = ['Critical', 'Add-on', 'Optional'];
 
 const EARS_BADGE_STYLE: Record<EarsPattern, string> = {
-  SHALL: 'border-[#2563EB]/60 bg-[#2563EB]/20 text-[#93C5FD]',
-  WHEN: 'border-[#38BDF8]/50 bg-[#38BDF8]/15 text-[#7DD3FC]',
-  WHILE: 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]',
-  'IF-THEN': 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FCD34D]',
-  WHERE: 'border-[#818CF8]/50 bg-[#6366F1]/20 text-[#C7D2FE]',
+  SHALL: 'border-[#BFDBFE] bg-[#1E3A5F]/55 text-[#38BDF8]',
+  WHEN: 'border-[#38BDF8]/40 bg-[#1E3A5F]/55 text-[#38BDF8]',
+  WHILE: 'border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399]',
+  'IF-THEN': 'border-[#F59E0B]/40 bg-[#78350F]/35 text-[#FCD34D]',
+  WHERE: 'border-[#818CF8]/50 bg-[#312E81]/40 text-[#A5B4FC]',
 };
 
 const PRIORITY_STYLE: Record<TriagePriority, string> = {
   Critical: 'text-[#FDA4AF]',
   'Add-on': 'text-[#FCD34D]',
-  Optional: 'text-[#7DD3FC]',
+  Optional: 'text-[#38BDF8]',
 };
 
 export function DeliverablesChecklist({
@@ -72,11 +72,11 @@ export function DeliverablesChecklist({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <ListChecks className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+            <ListChecks className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-[#F1F5F9]">
               Deliverables Checklist (EARS Syntax)
             </h3>
-            <span className="inline-flex items-center rounded-full border border-[#10B981]/40 bg-[#10B981]/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#34D399] tabular-nums whitespace-nowrap">
+            <span className="inline-flex items-center rounded-full border border-[#10B981]/35 bg-[#064E3B]/40 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#34D399] tabular-nums whitespace-nowrap">
               {completedCount}/{deliverables.length} completed
             </span>
           </div>
@@ -117,7 +117,7 @@ export function DeliverablesChecklist({
           <button
             type="button"
             onClick={onAddDeliverable}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-semibold text-[#060D1F] transition-colors hover:bg-[#34D399] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#047857] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#065F46] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Add Deliverable
@@ -143,7 +143,7 @@ export function DeliverablesChecklist({
                   key={item.id}
                   className={`rounded-lg border p-3.5 transition-colors ${
                     isDone
-                      ? 'border-[#10B981]/40 bg-[#10B981]/5'
+                      ? 'border-[#10B981]/35 bg-[#064E3B]/40'
                       : 'border-[#1E3A5F] bg-[#09142B]'
                   }`}
                 >
@@ -158,12 +158,12 @@ export function DeliverablesChecklist({
                             ? `Mark ${item.id} incomplete`
                             : `Mark ${item.id} completed`
                         }
-                        className="text-[#CBD5E1] hover:text-[#10B981] cursor-pointer shrink-0"
+                        className="text-[#CBD5E1] hover:text-[#34D399] cursor-pointer shrink-0"
                       >
                         {isDone ? (
-                          <CheckSquare className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+                          <CheckSquare className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
                         ) : (
-                          <Square className="h-4 w-4 text-[#64748B]" aria-hidden="true" />
+                          <Square className="h-4 w-4 text-[#94A3B8]" aria-hidden="true" />
                         )}
                       </button>
 
@@ -216,7 +216,7 @@ export function DeliverablesChecklist({
                         <button
                           type="button"
                           onClick={() => onSelectOffsetSpan(rawHighlightId)}
-                          className="font-mono text-[10px] text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 tabular-nums hover:text-white cursor-pointer"
+                          className="font-mono text-[10px] text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 tabular-nums hover:text-[#F1F5F9] cursor-pointer"
                         >
                           [{item.char_start}:{item.char_end}]
                         </button>
@@ -231,7 +231,7 @@ export function DeliverablesChecklist({
                       type="button"
                       onClick={() => onDeleteDeliverable(item.id)}
                       aria-label={`Delete deliverable ${item.id}`}
-                      className="rounded p-1 text-[#64748B] transition-colors hover:bg-[#F43F5E]/15 hover:text-[#FDA4AF] cursor-pointer"
+                      className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-[#881337]/35 hover:text-[#FDA4AF] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -267,7 +267,7 @@ export function DeliverablesChecklist({
           <p className="mb-2 text-[11px] text-[#94A3B8]">
             Live schema reflecting edits, status toggles, EARS types, priorities, and current Readiness score (<span className="font-mono text-[#34D399] tabular-nums">{readinessScore}/100</span>).
           </p>
-          <pre className="max-h-[420px] overflow-auto rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4 font-mono text-xs leading-relaxed text-[#7DD3FC]">
+          <pre className="max-h-[420px] overflow-auto rounded-lg border border-[#1E3A5F] bg-[#09142B] p-4 font-mono text-xs leading-relaxed text-[#38BDF8]">
             <code>{schemaJson}</code>
           </pre>
         </div>

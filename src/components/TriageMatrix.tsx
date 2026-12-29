@@ -43,8 +43,8 @@ export function TriageMatrix({
           onClick={() => onSelectCell(null)}
           className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeFilter === null
-              ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]'
-              : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+              ? 'border-[#38BDF8]/40 bg-[#1E3A5F]/55 text-[#38BDF8]'
+              : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
           }`}
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -85,7 +85,7 @@ export function TriageMatrix({
                       ? 'text-[#FDA4AF]'
                       : row === 'Add-on'
                       ? 'text-[#FCD34D]'
-                      : 'text-[#7DD3FC]'
+                      : 'text-[#38BDF8]'
                   }`}
                 >
                   {row}
@@ -101,28 +101,28 @@ export function TriageMatrix({
                     row === 'Critical' && col === 'Missing';
 
                   let cellClasses =
-                    'border-[#1E3A5F] bg-[#09142B] text-[#E2E8F0] hover:border-[#38BDF8]/60';
+                    'border-[#1E3A5F] bg-[#09142B] text-[#E2E8F0] hover:border-[#38BDF8]';
                   let subLabel = 'View items';
 
                   if (isCriticalUnclear) {
                     cellClasses =
-                      'border-2 border-[#F59E0B] bg-[#F59E0B]/10 text-[#FCD34D] hover:bg-[#F59E0B]/20';
+                      'border-2 border-[#F59E0B] bg-[#78350F]/35 text-[#FCD34D] hover:bg-[#78350F]/35';
                     subLabel = 'High risk wording';
                   } else if (isCriticalMissing) {
                     cellClasses =
-                      'border-2 border-[#F43F5E] bg-[#F43F5E]/10 text-[#FDA4AF] hover:bg-[#F43F5E]/20';
+                      'border-2 border-[#F43F5E] bg-[#881337]/35 text-[#FDA4AF] hover:bg-[#881337]/35';
                     subLabel = 'Release blocker';
                   } else if (col === 'Confirmed') {
                     cellClasses =
-                      'border border-[#10B981]/35 bg-[#10B981]/10 text-[#6EE7B7] hover:border-[#10B981]/70';
+                      'border border-[#10B981]/35 bg-[#064E3B]/40 text-[#34D399] hover:border-[#10B981]/70';
                     subLabel = 'Evidence locked';
                   } else if (col === 'Unclear') {
                     cellClasses =
-                      'border border-[#F59E0B]/30 bg-[#09142B] text-[#FCD34D] hover:border-[#F59E0B]/60';
+                      'border border-[#F59E0B]/40 bg-[#09142B] text-[#FCD34D] hover:border-[#F59E0B]/40';
                     subLabel = 'Needs metric';
                   } else if (col === 'Missing') {
                     cellClasses =
-                      'border border-[#F43F5E]/30 bg-[#09142B] text-[#FDA4AF] hover:border-[#F43F5E]/60';
+                      'border border-[#F43F5E]/40 bg-[#09142B] text-[#FDA4AF] hover:border-[#F43F5E]/40';
                     subLabel = 'To be confirmed';
                   }
 
@@ -160,7 +160,7 @@ export function TriageMatrix({
       {activeFilter && (
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#CBD5E1]">
           <span>Filtered questions:</span>
-          <span className="inline-flex items-center rounded-full border border-[#38BDF8]/50 bg-[#38BDF8]/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#7DD3FC]">
+          <span className="inline-flex items-center rounded-full border border-[#38BDF8]/40 bg-[#1E3A5F]/55 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#38BDF8]">
             {activeFilter.priority} × {activeFilter.bucket}
           </span>
         </div>

@@ -11,9 +11,9 @@ interface ClarificationQAProps {
 }
 
 const PRIORITY_STYLES: Record<ClarificationQuestion['priority'], string> = {
-  Critical: 'text-[#FDA4AF] bg-[#F43F5E]/15 border-[#F43F5E]/35',
-  High: 'text-[#FCD34D] bg-[#F59E0B]/15 border-[#F59E0B]/35',
-  Medium: 'text-[#7DD3FC] bg-[#38BDF8]/15 border-[#38BDF8]/35',
+  Critical: 'text-[#FDA4AF] bg-[#881337]/35 border-[#F43F5E]/40',
+  High: 'text-[#FCD34D] bg-[#78350F]/35 border-[#F59E0B]/40',
+  Medium: 'text-[#38BDF8] bg-[#1E3A5F]/55 border-[#38BDF8]/40',
 };
 
 export function ClarificationQA({
@@ -80,7 +80,7 @@ export function ClarificationQA({
                       <button
                         type="button"
                         onClick={() => onFocusLinkedSpan(q.linkedVagueId!)}
-                        className="font-mono text-[11px] text-[#FCD34D] underline decoration-[#F59E0B]/50 underline-offset-2 hover:text-white cursor-pointer"
+                        className="font-mono text-[11px] text-[#FCD34D] underline decoration-[#F59E0B]/50 underline-offset-2 hover:text-[#F1F5F9] cursor-pointer"
                       >
                         Jump to span
                       </button>
@@ -114,8 +114,8 @@ export function ClarificationQA({
                         }}
                         className={`rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
                           isPicked
-                            ? 'border-[#10B981] bg-[#10B981]/20 text-[#ECFDF5]'
-                            : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
+                            ? 'border-[#10B981] bg-[#064E3B]/40 text-[#6EE7B7]'
+                            : 'border-[#1E3A5F] bg-[#09142B] text-[#CBD5E1] hover:border-[#38BDF8] hover:text-[#F1F5F9]'
                         }`}
                       >
                         {opt}

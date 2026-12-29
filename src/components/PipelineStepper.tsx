@@ -41,22 +41,22 @@ export function PipelineStepper({ stageProgress }: PipelineStepperProps) {
               key={stage.num}
               className={`flex items-start gap-2.5 rounded-lg px-3 py-2.5 transition-colors ${
                 isDone
-                  ? 'bg-[#10B981]/10'
+                  ? 'bg-[#064E3B]/40'
                   : isActive
-                  ? 'bg-[#2563EB]/20'
+                  ? 'bg-[#1E3A5F]/55'
                   : 'bg-[#09142B]'
               }`}
             >
               <span className="mt-0.5 shrink-0">
                 {isDone ? (
-                  <Check className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+                  <Check className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
                 ) : isActive ? (
                   <Loader2
                     className="h-4 w-4 animate-spin text-[#38BDF8]"
                     aria-hidden="true"
                   />
                 ) : (
-                  <Circle className="h-4 w-4 text-[#475569]" aria-hidden="true" />
+                  <Circle className="h-4 w-4 text-[#94A3B8]" aria-hidden="true" />
                 )}
               </span>
               <div className="min-w-0">
@@ -65,7 +65,7 @@ export function PipelineStepper({ stageProgress }: PipelineStepperProps) {
                     isDone
                       ? 'text-[#34D399]'
                       : isActive
-                      ? 'text-[#7DD3FC]'
+                      ? 'text-[#38BDF8]'
                       : 'text-[#CBD5E1]'
                   }`}
                 >
